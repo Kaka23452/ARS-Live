@@ -1,0 +1,38 @@
+services:
+  app:
+    build: .
+    container_name: personal-streaming-app
+    ports:
+      - "3000:3000"
+    environment:
+      # Authentication
+      - AUTH_USERNAME=admin
+      - AUTH_PASSWORD=YOUR_BCRYPT_HASH_HERE
+      - SESSION_SECRET=YOUR_SESSION_SECRET_HERE
+      
+      # Storage
+      - UPLOAD_DIR=/app/public/uploads
+      - MAX_FILE_SIZE=2147483648
+      
+      # Database
+      - DATABASE_PATH=/app/data/streams.db
+      
+      # App
+      - NEXT_PUBLIC_APP_NAME=Personal Streaming App
+      - NODE_ENV=production
+      
+    volumes:
+      # Persist database
+      - ./data:/app/data
+      # Persist uploaded videos
+      - ./public/uploads:/app/public/uploads
+      
+    restart: unless-stopped
+    
+    # Add more memory for video processing
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
