@@ -15,26 +15,40 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const db = await getDb();
       const activeIds = getActiveOverlays();
 
-      if (activeIds.length === 0) {
-        return res.status(200).json({ active: false, overlay: null });
+      // Several overlays can run side by side (up to the server cap), so
+      // report ALL of the caller's running overlays (Fix LATER 17a) — the
+      // old code only ever returned activeIds[0], so a second live
+      // overlay was invisible, and when [0] belonged to another user the
+      // caller was told "not active" while their own overlay was live.
+      // Another user's overlay is never revealed: ids with no row for
+      // this user are skipped. Existing top-level fields (active,
+      // overlay, runtime, stats) are kept as the FIRST overlay so the
+      // Studio page keeps working unchanged; the full list is `overlays`.
+      const entries: Array<{
+        overlay: any;
+        runtime: ReturnType<typeof getOverlayRuntime>;
+        stats: ReturnType<typeof getOverlayStats>;
+      }> = [];
+      for (const overlayId of activeIds) {
+        const overlay = await db.get('SELECT * FROM overlays WHERE id = ? AND user_id = ?', [overlayId, user.userId]);
+        if (!overlay) continue;
+        entries.push({
+          overlay: { ...overlay, status: isOverlayRunning(overlay.id) ? 'running' : overlay.status },
+          runtime: getOverlayRuntime(overlayId),
+          stats: getOverlayStats(overlayId),
+        });
       }
 
-      // The running overlay may belong to another user (one overlay at a
-      // time, server-wide). Never reveal it — report "not active" instead.
-      const overlayId = activeIds[0];
-      const overlay = await db.get('SELECT * FROM overlays WHERE id = ? AND user_id = ?', [overlayId, user.userId]);
-      if (!overlay) {
-        return res.status(200).json({ active: false, overlay: null });
+      if (entries.length === 0) {
+        return res.status(200).json({ active: false, overlay: null, overlays: [] });
       }
-
-      const runtime = getOverlayRuntime(overlayId);
-      const stats = getOverlayStats(overlayId);
 
       res.status(200).json({
         active: true,
-        overlay: { ...overlay, status: isOverlayRunning(overlay.id) ? 'running' : overlay.status },
-        runtime,
-        stats,
+        overlay: entries[0].overlay,
+        runtime: entries[0].runtime,
+        stats: entries[0].stats,
+        overlays: entries,
       });
     } catch (error) {
       console.error('Overlay status error:', error);

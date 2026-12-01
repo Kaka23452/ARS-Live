@@ -2,7 +2,7 @@
 
 ## What it is
 
-An OBS-style **1920x1080 Overlay Studio** screen in the QC-Live dashboard
+An OBS-style **1920x1080 Overlay Studio** screen in the ARS-Live dashboard
 (`/overlay`). The user uploads one HTML file (the **Browser Source**) plus an
 optional music file (the **Media Source**). Starting the overlay:
 
@@ -17,8 +17,12 @@ optional music file (the **Media Source**). Starting the overlay:
 
 A watchdog checks the stack every 10 s: a dead Chromium is relaunched; a
 dead FFmpeg/Xvfb restarts the whole stack (up to 3 attempts, then the
-overlay is marked `error` with the reason shown in the UI). Only **one**
-overlay stream runs at a time — starting one stops any other.
+overlay is marked `error` with the reason shown in the UI). Concurrency
+policy: **per user, max ONE live stream at a time** (your overlay OR your
+video), and **server-wide cap** (`MAX_CONCURRENT_STREAMS`, default 3 —
+3 users for now).
+Starting an overlay does NOT stop another one — if you already have a
+live stream, or the server is at its cap, the start is refused.
 
 If the Node server restarts while an overlay was live, the next
 `/api/overlay/status` or `/api/overlay/list` call (the dashboard polls
@@ -81,7 +85,7 @@ Added:
 
 No auth/login code was touched. No new npm dependencies.
 
-## Sandbox prerequisites (one-time)
+## Prerequisites (one-time)
 
 ```bash
 sudo apt update && sudo apt install -y chromium xvfb fonts-liberation fonts-noto-color-emoji
@@ -91,16 +95,16 @@ sudo apt update && sudo apt install -y chromium xvfb fonts-liberation fonts-noto
   elsewhere, set `CHROMIUM_PATH=/path/to/chromium` in `.env.local`.
 - `xvfb` provides `/usr/bin/Xvfb` (auto-detected, or `XVFB_PATH`).
 - `fonts-liberation` (and emoji fonts) so the rendered page has sane fonts.
-- FFmpeg 6+ already installed. 720p is the recommended default on the
-  1.25-vCPU sandbox — 1080p x264 + Chromium may drop frames.
+- FFmpeg 6+ already installed. 720p is the recommended default on a
+  low-CPU system (jaise 1.25 vCPU) — 1080p x264 + Chromium may drop frames.
 
-## Deploy (on the sandbox, in /root/qc-live)
+## Deploy (kisi bhi system pe, tumhare clone folder me)
 
 ```bash
-cd /root/qc-live
+cd /path/to/ars-live
 # 1. Copy the changed/added files from this repo (same paths).
 # 2. Install + build with Node 20 (never Node 24 — better-sqlite3 fails):
-export PATH=/root/node-v20.19.0-linux-x64/bin:$PATH   # adjust to your Node 20 path
+export PATH=/path/to/node-v20/bin:$PATH   # apne Node 20 install ka path lagao, ya `nvm use 20` chalao
 npm ci
 npm run build
 # 3. Standalone static copy (required — otherwise CSS 404s / unstyled page):
@@ -108,7 +112,13 @@ cp -r .next/static .next/standalone/.next/static
 cp -r public .next/standalone/public
 # 4. Restart the server the standalone way (NOT `npm run start`):
 pkill -f next-server; sleep 2
-cd /root/qc-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
+cd /path/to/ars-live
+# Safe env loader (never `env $(cat .env.local)` — it word-splits values
+# with spaces, tries to run `# comment` lines as programs, and leaks
+# VAR=value pairs into the process table). Missing file = clear error.
+[ -f .env.local ] || { echo ".env.local missing — create it first"; exit 1; }
+set -a; . ./.env.local; set +a
+nohup node .next/standalone/server.js > server.log 2>&1 &
 # The supervisor (if installed) will keep it up; otherwise restart it.
 # 5. Verify:
 curl -s http://localhost:3000/api/health
@@ -142,25 +152,27 @@ introduces — just be aware of it when looking for files.
    bitrate/fps and auto-restart count appear above the stage.
 5. **Stop Stream** / **Delete** from the overlay card.
 
-## Limitations & what still needs testing on the sandbox
+## Limitations & what still needs testing on your server
 
-- **Real Chromium render (UNTESTED on the sandbox).** The capture pipeline
+- **Real Chromium render (UNTESTED on your server).** The capture pipeline
   was verified locally (Xvfb + x11grab + FFmpeg produced valid 1280x720@30fps
   + AAC FLV), but this VM's Chromium build refuses to start ("Hatch WebGL
-  domain policy is required"), so frames captured here were black. On the
-  sandbox, install stock Debian Chromium and confirm the page actually
+  domain policy is required"), so frames captured here were black. On your
+  server, install stock Debian Chromium and confirm the page actually
   renders (watch the stage preview and the YouTube live picture).
 - **Real RTMP to YouTube (UNTESTED).** Local test streamed to a file instead
   of RTMP. First real run: start an overlay with the real YouTube key and
   confirm YouTube Studio shows the live stream.
 - **CPU on 1.25 vCPU (UNTESTED).** Chromium + x264 720p30 + Xvfb is heavy.
   Start with 720p; if frames drop, there is no lighter option short of a
-  bigger sandbox.
+  bigger server.
 - **localStorage is fresh on first run.** The streamed page runs in the
   server browser with its own profile (persisted per overlay under
   `data/overlays/<dir>/chrome-profile`, so settings survive restarts of the
   same overlay). Settings you change in the dashboard preview iframe are
-  saved in YOUR browser only — they do not carry over to the streamed copy.
+  synced to the server (parent bridge → state.json) and the streamed copy
+  picks them up on its 5s poll — they are no longer browser-only.
+  (Live proof pending — storage-shim live test, see FINAL-PLAN P0-2.)
   If a page needs imported settings, use its own import/export if it has one.
 - **Single HTML file only.** Sibling local files (images/CSS next to the
   HTML) are not uploaded. External URLs (images, fonts, SSE) load fine.
@@ -180,7 +192,7 @@ OBS-like, per user — one output per user, like one OBS per user:
   stream. Starting one while your own other stream is live is refused
   (400, generic message). Like OBS: one output per user.
 - **Server-wide: cap from the `MAX_CONCURRENT_STREAMS` env var** (default
-  2, minimum 1) — any mix: overlays + video streams. A start past the cap
+  3, minimum 1 — 3 users for now) — any mix: overlays + video streams. A start past the cap
   is refused (400, generic message, no owner or stream named). Changing
   the value needs a server restart.
 - **Overlays stay per-user isolated** — each user sees and runs only their

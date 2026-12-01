@@ -2,6 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { requireAuth } from '@/lib/authMiddleware';
 import { getSessionUser } from '@/lib/auth';
 import { getDb } from '@/lib/database';
+import { config } from '@/lib/config';
 import { getActiveStreams } from '@/lib/ffmpeg';
 import { getActiveOverlays } from '@/lib/overlay';
 import os from 'os';
@@ -64,39 +65,48 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // Real CPU usage, measured from os.cpus() over a ~500ms sample.
       const cpuPercent = await measureCpuPercent();
 
-      // Get disk usage (for the root partition)
+      // Get disk usage (for the root partition). Prefer fs.statfsSync
+      // (Node 19+; the app needs Node 20) over shelling out to `df`/`wmic`
+      // — no fragile column parsing (`lines[1]`, `parts[2]`). The
+      // Dockerfile pins node:18-alpine, which has no statfs, so `df` /
+      // `wmic` stay as the fallback there instead of failing.
       let diskUsage = { used: 0, total: 0, percent: 0 };
-      try {
-        if (process.platform === 'win32') {
-          // Windows: Use wmic command
-          const { stdout } = await execAsync('wmic logicaldisk get size,freespace,caption');
-          const lines = stdout.trim().split('\n').slice(1); // Skip header
-          const cDrive = lines.find(line => line.includes('C:'));
-          if (cDrive) {
-            const parts = cDrive.trim().split(/\s+/);
-            const free = parseInt(parts[1]);
-            const size = parseInt(parts[2]);
+      const statfsDisk = getDiskUsage();
+      if (statfsDisk) {
+        diskUsage = statfsDisk;
+      } else {
+        try {
+          if (process.platform === 'win32') {
+            // Windows: Use wmic command
+            const { stdout } = await execAsync('wmic logicaldisk get size,freespace,caption');
+            const lines = stdout.trim().split('\n').slice(1); // Skip header
+            const cDrive = lines.find(line => line.includes('C:'));
+            if (cDrive) {
+              const parts = cDrive.trim().split(/\s+/);
+              const free = parseInt(parts[1]);
+              const size = parseInt(parts[2]);
+              diskUsage = {
+                used: size - free,
+                total: size,
+                percent: Math.round(((size - free) / size) * 100)
+              };
+            }
+          } else {
+            // Linux/Mac: Use df command
+            const { stdout } = await execAsync('df -k /');
+            const lines = stdout.trim().split('\n');
+            const data = lines[1].split(/\s+/);
+            const used = parseInt(data[2]) * 1024;
+            const total = parseInt(data[1]) * 1024;
             diskUsage = {
-              used: size - free,
-              total: size,
-              percent: Math.round(((size - free) / size) * 100)
+              used,
+              total,
+              percent: parseInt(data[4])
             };
           }
-        } else {
-          // Linux/Mac: Use df command
-          const { stdout } = await execAsync('df -k /');
-          const lines = stdout.trim().split('\n');
-          const data = lines[1].split(/\s+/);
-          const used = parseInt(data[2]) * 1024;
-          const total = parseInt(data[1]) * 1024;
-          diskUsage = {
-            used,
-            total,
-            percent: parseInt(data[4])
-          };
+        } catch (e) {
+          console.error('Failed to get disk usage:', e);
         }
-      } catch (e) {
-        console.error('Failed to get disk usage:', e);
       }
 
       // Get database stats
@@ -132,6 +142,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const heapPercent = Math.round((heapUsed / heapLimit) * 100);
 
       // AMS CPU (Application Media Server) — summed live from FFmpeg processes.
+      // This stays a shell-out (`ps aux | grep ffmpeg`): Node has no API
+      // for per-process CPU of child FFmpeg processes, and their PIDs
+      // live in lib/ffmpeg's in-memory map, which this route cannot see
+      // (it only gets stream ids). Plumbing PIDs out of lib/ffmpeg is a
+      // bigger change (out of scope), and /proc parsing would be the same
+      // fragile parsing this fix removes — so the fixed-string `ps` stays.
       let amsCpu = 0;
       try {
         const { stdout } = await execAsync('ps aux | grep ffmpeg | grep -v grep');
@@ -161,6 +177,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       res.status(200).json({
         systemCpu: cpuPercent,
         amsCpu: amsCpu,
+        dbSize: dbSize,
         dbAvgQueryTime: dbAvgQueryTime,
         activeStreams: activeStreams,
         idealStreams: idealStreams,
@@ -195,11 +212,32 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
 async function getDbSize(): Promise<number> {
   try {
-    const dbPath = path.join(process.cwd(), 'data', 'streaming.db');
-    const stats = await fsPromises.stat(dbPath);
+    // Real DB path: DATABASE_PATH, the same value lib/database.ts reads
+    // (config.database.path; default './data/streams.db'). The old
+    // hardcoded 'data/streaming.db' never existed, so this always
+    // returned 0. Only the main file is measured (-wal/-shm not counted).
+    const stats = await fsPromises.stat(path.resolve(config.database.path));
     return stats.size;
   } catch (e) {
     return 0;
+  }
+}
+
+// Disk usage via fs.statfsSync (Node 19+) — returns null when the API
+// does not exist (Node 18) or the call fails, so the caller falls back
+// to `df`/`wmic`. bsize/blocks/bfree are already in bytes (no *1024).
+function getDiskUsage(): { used: number; total: number; percent: number } | null {
+  if (typeof fs.statfsSync !== 'function') return null;
+  try {
+    const target = process.platform === 'win32' ? path.parse(process.cwd()).root : '/';
+    const s = fs.statfsSync(target);
+    const total = s.blocks * s.bsize;
+    const free = s.bfree * s.bsize;
+    if (!total || total <= 0) return null;
+    const used = total - free;
+    return { used, total, percent: Math.round((used / total) * 100) };
+  } catch {
+    return null;
   }
 }
 

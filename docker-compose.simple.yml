@@ -1,6 +1,10 @@
+# DEV ONLY — do NOT use for production. This file runs `npm run dev`
+# with NODE_ENV=development, bind-mounts the whole project, and runs
+# `npm install` on container start. For production use
+# docker-compose.production.yml (built image, standalone `node server.js`).
 services:
   app:
-    image: node:18-alpine
+    image: node:20-alpine
     container_name: streaming-app-simple
     working_dir: /app
     ports:
@@ -11,12 +15,16 @@ services:
       - AUTH_PASSWORD=YOUR_BCRYPT_HASH_HERE
       - SESSION_SECRET=YOUR_SESSION_SECRET_HERE
       
-      # Storage - use internal container paths
-      - UPLOAD_DIR=/app/uploads
+      # Storage - use internal container paths (same as production:
+      # /app/public/uploads, /app/data/streams.db, /app/data/overlay-files)
+      - UPLOAD_DIR=/app/public/uploads
       - MAX_FILE_SIZE=2147483648
       
       # Database - use internal container path
       - DATABASE_PATH=/app/data/streams.db
+      
+      # Overlays (must match docker-compose.production.yml)
+      - OVERLAY_DIR=/app/data/overlay-files
       
       # App
       - NEXT_PUBLIC_APP_NAME=Personal Streaming App

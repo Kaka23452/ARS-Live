@@ -2,9 +2,10 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { requireAuth } from '@/lib/authMiddleware';
 import { getSessionUser } from '@/lib/auth';
 import { getDb, logActivity } from '@/lib/database';
-import { startOverlay, isOverlayRunning, getActiveOverlays, buildOverlayOptions } from '@/lib/overlay';
+import { startOverlay, isOverlayRunning, isOverlayStackAlive, getActiveOverlays, buildOverlayOptions } from '@/lib/overlay';
 import { getActiveStreams } from '@/lib/ffmpeg';
 import { getMaxConcurrentStreams } from '@/lib/concurrency';
+import { withLiveStreamsLock } from '@/lib/mutex';
 import { parseBooleanField } from '@/lib/validation';
 import { config as appConfig } from '@/lib/config';
 import path from 'path';
@@ -38,10 +39,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // Concurrency policy (OBS-like, per user):
       // - one live stream per user (overlay OR video stream);
       // - server-wide cap from the MAX_CONCURRENT_STREAMS env var
-      //   (default 2, minimum 1) — set from the MEASURED load on the
+      //   (default 3, minimum 1 — 3 users for now) — set from the MEASURED load on the
       //   real server, never guessed; changing it needs a restart.
       // Live state comes ONLY from in-memory handles — the DB `status`
       // column can be stale after a restart (H1) and must never block.
+      // The whole check + start runs under the live-streams lock (Fix 10):
+      // without it, two concurrent starts could both pass the cap check
+      // before either one registered, and the cap would be exceeded.
+      await withLiveStreamsLock(async () => {
       const ownVideoRows = await db.all('SELECT id FROM streams WHERE user_id = ?', [user.userId]);
       const ownVideoLive = ownVideoRows.some((s: any) => getActiveStreams().includes(s.id));
       if (ownVideoLive) {
@@ -50,6 +55,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const maxConcurrent = getMaxConcurrentStreams();
       if (getActiveOverlays().length + getActiveStreams().length >= maxConcurrent) {
         return res.status(400).json({ error: 'The server is already running the maximum number of live streams. Stop one before starting another.' });
+      }
+      // In-map re-check: a start for this same overlay may have landed
+      // while this request awaited the DB above. startOverlay() also
+      // guards, but returning 400 here beats its 500.
+      if (isOverlayRunning(overlay.id)) {
+        return res.status(400).json({ error: 'Overlay is already running' });
       }
 
       // Optional Browser Source Properties override (same validation as
@@ -115,12 +126,31 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
       await startOverlay(overlay.id, options);
 
+      // Startup liveness check (Fix LATER 18c, minimal safe version):
+      // startOverlay returns once the stack is spawned, not once
+      // Chromium has painted — the old code returned 200 with only a
+      // fixed 4s sleep and no verification. Wait briefly and check all
+      // three processes are still alive; on immediate failure return
+      // 502. This cannot prove the page actually painted (that needs a
+      // screenshot / CDP check — not done here, see the log line). The
+      // DB row is deliberately NOT flipped to 'error' here: the
+      // watchdog owns recovery (it relaunches a dead Chromium and
+      // restarts the stack up to 3 times), so the stream may still come
+      // up — the 502 only reports that the stack died at once. The 1s
+      // wait holds the live-streams lock, like the video start route.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (!isOverlayStackAlive(overlay.id)) {
+        console.error(`[OVERLAY] Overlay ${overlay.id} failed startup liveness check: stack died immediately after start (watchdog may still recover it; paint not verified)`);
+        return res.status(502).json({ error: 'Overlay failed to start: Chromium/Xvfb/FFmpeg died immediately after starting. It may recover via the watchdog — check the overlay status.' });
+      }
+
       await logActivity('overlay_started', `Overlay "${overlay.name}" started`, user.userId);
 
       res.status(200).json({
         success: true,
         overlayId: overlay.id,
         message: 'Overlay stream started successfully',
+      });
       });
     } catch (error: any) {
       console.error('Start overlay error:', error);

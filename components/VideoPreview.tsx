@@ -8,7 +8,12 @@ interface VideoPreviewProps {
 
 export default function VideoPreview({ video, onClose }: VideoPreviewProps) {
   const [isLoading, setIsLoading] = useState(true);
-  const videoUrl = `/uploads/${video.filename}`;
+  // Serve through the authenticated API route, never /uploads/<filename>:
+  // public/uploads is served statically with no login/ownership check, so
+  // a leaked preview URL made the video public. /api/serve-video checks
+  // the session and that the video row belongs to the logged-in user (404
+  // otherwise), and supports Range requests for seeking.
+  const videoUrl = `/api/serve-video/${encodeURIComponent(video.filename)}`;
 
   return (
     <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4" onClick={onClose}>

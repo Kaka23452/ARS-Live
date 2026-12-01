@@ -168,20 +168,37 @@ function injectFitScript(html: string): string {
 //      FIRST thing in <head> so it always runs first.
 //  (b) Every localStorage write (setItem / removeItem / clear) is wrapped
 //      and debounced, then the whole localStorage is POSTed to
-//      /api/overlay-state/<html_dir> as text/plain (a CORS-simple request,
-//      so no preflight from the sandboxed document, whose origin is opaque).
+//      /api/overlay-state/<html_dir> — in the preview iframe via the
+//      parent page (postMessage 'qc-state-save', see
+//      pages/overlay/index.tsx), because the sandboxed iframe has no
+//      session cookie and its direct POST gets 401; the stream's Chromium
+//      never edits state, so its direct POSTs (which 401) are harmless.
 //  (c) Every 5s the script polls the server state. If the server state is
 //      newer, came from the OTHER browser (different clientId), and its
 //      content actually differs from this page's localStorage, the page
 //      reloads so the fresh state is applied on load. The content check
 //      stops reload loops when a browser re-saves identical state.
 //
+//  (d) localStorage is BLOCKED in this document: it is served with CSP
+//      `sandbox allow-scripts` (no allow-same-origin), so its origin is
+//      opaque in BOTH the preview iframe and the server's Chromium —
+//      reading localStorage throws. The page's own code (image registry,
+//      settings, Discord history) all read localStorage in try/catch and
+//      silently fall back to hardcoded defaults when it throws, so
+//      without help the stream would show DEFAULTS, not the user's saved
+//      state — and the embedded state in (a) would be silently dropped.
+//      This script therefore probes storage first, and when blocked it
+//      installs an in-memory Storage shim (seeded from the embedded
+//      state) before any page script runs, so the page works exactly as
+//      if storage existed. If the browser refuses the shim, behaviour
+//      falls back to the old (blocked) one — nothing throws.
+//
 // The state lives in data/overlay-files/<html_dir>/state.json. The state
-// API is unauthenticated by design, keyed by the same unguessable 32-hex
-// html_dir as overlay-serve itself, and the state is the dashboard's own
-// public display data (pets, timers, settings, images) — the same data
-// already visible on the public stream. The embedded JSON is escaped
-// (< > & as unicode) so a state value can never break out of its script tag.
+// API's POST requires login; GET stays open (the server's Chromium and
+// the sandboxed document must be able to READ it, and the state is the
+// dashboard's own public display data). Do not store anything sensitive
+// in overlay state. The embedded JSON is escaped (< > & as unicode) so a
+// state value can never break out of its script tag.
 function readOverlayState(htmlDir: string): { updatedAt: number; clientId: string; state: Record<string, string> } | null {
   try {
     if (!/^[a-f0-9]{32}$/.test(htmlDir)) return null;
@@ -207,17 +224,49 @@ function injectStateSyncScript(html: string, htmlDir: string, embedded: { update
   var lastAppliedAt = 0;
   var lastAppliedJson = "";
   var lastSavedAt = 0;
+  // (d) Probe: is localStorage actually usable in this document? The
+  // overlay is served with CSP sandbox (opaque origin), so in BOTH the
+  // preview iframe and the server's Chromium the access below throws.
+  // When blocked, install an in-memory Storage shim BEFORE the page's
+  // own scripts run (this script is first in <head>), seeded from the
+  // embedded server state in the block below. The shim's own methods
+  // schedule a push, like the Storage.prototype wrapper further down
+  // does for real storage. If the browser refuses the install, the page
+  // keeps the old blocked behaviour — nothing here ever throws.
+  var __qcStorageBlocked = false;
+  try {
+    var __qcProbe = '__qc_probe_' + Date.now();
+    localStorage.setItem(__qcProbe, '1');
+    localStorage.removeItem(__qcProbe);
+  } catch (e) { __qcStorageBlocked = true; }
+  var __qcSeeding = false;
+  if (__qcStorageBlocked) {
+    try {
+      var __qcStore = {};
+      var __qcShim = {
+        getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(__qcStore, k) ? __qcStore[k] : null; },
+        setItem: function (k, v) { __qcStore[String(k)] = String(v); if (!__qcSeeding) schedulePush(); },
+        removeItem: function (k) { delete __qcStore[String(k)]; if (!__qcSeeding) schedulePush(); },
+        clear: function () { for (var k in __qcStore) delete __qcStore[k]; if (!__qcSeeding) schedulePush(); },
+        key: function (i) { var ks = Object.keys(__qcStore); return (i >= 0 && i < ks.length) ? ks[i] : null; }
+      };
+      Object.defineProperty(__qcShim, 'length', { get: function () { return Object.keys(__qcStore).length; } });
+      Object.defineProperty(window, 'localStorage', { value: __qcShim, configurable: true, writable: true });
+    } catch (e) {}
+  }
   try {
     var embedded = window.__QC_STATE__ || null;
     if (embedded && embedded.state) {
+      __qcSeeding = true;
       var keys = Object.keys(embedded.state);
       for (var i = 0; i < keys.length; i++) {
         try { localStorage.setItem(keys[i], embedded.state[keys[i]]); } catch (e) {}
       }
+      __qcSeeding = false;
       lastAppliedAt = embedded.updatedAt || 0;
       lastAppliedJson = JSON.stringify(embedded.state);
     }
-  } catch (e) {}
+  } catch (e) { __qcSeeding = false; }
   function snapshot() {
     var all = {};
     try {
@@ -228,15 +277,40 @@ function injectStateSyncScript(html: string, htmlDir: string, embedded: { update
     } catch (e) {}
     return all;
   }
+  function qcInPreview() {
+    try { return window.parent && window.parent !== window; } catch (e) { return false; }
+  }
+  var __qcSaveSeq = 0;
   function pushState() {
     try {
       var body = JSON.stringify({ state: snapshot(), clientId: CLIENT_ID });
+      // In the preview iframe the direct POST below gets 401: the
+      // sandboxed document has an opaque origin and no session cookie.
+      // Hand the state to the parent page instead (postMessage
+      // 'qc-state-save') — it has the session and POSTs with it, then
+      // replies 'qc-state-save-result' with the saved updatedAt. The
+      // 5s poll below is the safety net: a missing ack only leaves
+      // lastSavedAt stale, and the poll's clientId check already stops
+      // this browser reloading on its own save.
+      if (qcInPreview()) {
+        var id = 's' + (++__qcSaveSeq) + '_' + Date.now().toString(36);
+        try { window.parent.postMessage({ type: 'qc-state-save', id: id, dir: DIR, body: body }, '*'); } catch (e) {}
+        return;
+      }
       fetch(STATE_URL, { method: "POST", headers: { "Content-Type": "text/plain" }, body: body, keepalive: true })
         .then(function (r) { return r.json(); })
         .then(function (j) { if (j && j.updatedAt) lastSavedAt = j.updatedAt; })
         .catch(function () {});
     } catch (e) {}
   }
+  try {
+    window.addEventListener('message', function (ev) {
+      try {
+        var d = ev && ev.data;
+        if (d && d.type === 'qc-state-save-result' && d.updatedAt) lastSavedAt = Number(d.updatedAt) || lastSavedAt;
+      } catch (e) {}
+    });
+  } catch (e) {}
   var pushTimer = null;
   function schedulePush() {
     if (pushTimer) clearTimeout(pushTimer);
@@ -322,10 +396,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const fullPath = path.join(overlayBase, filename);
 
   // Security: ensure the path doesn't escape the overlays directory.
+  // The trailing path.sep matters: a bare startsWith also matches a
+  // sibling directory (e.g. overlay-files2). The == case stays allowed
+  // — the path IS the base directory itself, so it is inside.
   const resolvedPath = path.resolve(fullPath);
   const resolvedBase = path.resolve(overlayBase);
 
-  if (!resolvedPath.startsWith(resolvedBase)) {
+  if (resolvedPath !== resolvedBase && !resolvedPath.startsWith(resolvedBase + path.sep)) {
     return res.status(403).json({ error: 'Access denied' });
   }
 

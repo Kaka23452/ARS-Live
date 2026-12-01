@@ -23,44 +23,56 @@ export async function generateThumbnail(videoPath: string, thumbnailName: string
     // Thumbnail doesn't exist, generate it
   }
 
-  return new Promise((resolve, reject) => {
-    // Try to find ffmpeg in common locations
-    let ffmpegPath = 'ffmpeg';
-    const possiblePaths = [
-      'C:\\ffmpeg\\bin\\ffmpeg.exe',
-      'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
-      path.join(process.cwd(), 'ffmpeg', 'bin', 'ffmpeg.exe'),
-      path.join(process.cwd(), 'ffmpeg', 'ffmpeg.exe'),
-    ];
-    
-    for (const p of possiblePaths) {
-      if (require('fs').existsSync(p)) {
-        ffmpegPath = p;
-        break;
-      }
-    }
+  // Try to find ffmpeg in common locations (async probe — the old
+  // require('fs').existsSync is gone; this module already imports
+  // fs/promises, so no sync fs call remains here).
+  let ffmpegPath = 'ffmpeg';
+  const possiblePaths = [
+    'C:\\ffmpeg\\bin\\ffmpeg.exe',
+    'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
+    path.join(process.cwd(), 'ffmpeg', 'bin', 'ffmpeg.exe'),
+    path.join(process.cwd(), 'ffmpeg', 'ffmpeg.exe'),
+  ];
 
+  for (const p of possiblePaths) {
+    try {
+      await fs.access(p);
+      ffmpegPath = p;
+      break;
+    } catch {
+      // Not there, try the next candidate.
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    // `-ss` BEFORE `-i` is a fast keyframe seek (input seeking); after
+    // `-i` it decodes up to the timestamp (slow accurate seek). A 1s
+    // thumbnail does not need frame-accurate seeking.
     const args = [
-      '-i', videoPath,
       '-ss', '00:00:01.000', // Take thumbnail at 1 second
+      '-i', videoPath,
       '-vframes', '1',
       '-vf', 'scale=640:360',
       '-y', // Overwrite output files
       thumbnailPath
     ];
 
-    const ffmpeg = spawn(ffmpegPath, args);
+    // Timeout + kill: a hung ffmpeg (corrupt input) used to hang the
+    // upload request forever. After 30s Node kills it with SIGKILL
+    // (unkillable-proof: SIGTERM can be ignored by a stuck ffmpeg) and
+    // 'close' below fires with code null / signal SIGKILL and rejects.
+    const ffmpeg = spawn(ffmpegPath, args, { timeout: 30_000, killSignal: 'SIGKILL' });
 
     ffmpeg.on('error', (error) => {
       console.error('FFmpeg error:', error);
       reject(error);
     });
 
-    ffmpeg.on('close', (code) => {
+    ffmpeg.on('close', (code, signal) => {
       if (code === 0) {
         resolve(thumbnailPath);
       } else {
-        reject(new Error(`FFmpeg exited with code ${code}`));
+        reject(new Error(`FFmpeg exited with code ${code}${signal ? ` (signal ${signal})` : ''}`));
       }
     });
 

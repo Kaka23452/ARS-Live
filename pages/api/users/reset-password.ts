@@ -8,6 +8,11 @@ import { requireAdmin, getUserById } from '@/lib/admin';
 // is no email-based forgot-password flow). Min 6 chars, bcrypt-hashed.
 // The admin may reset any password, including their own. The new
 // password is never stored or logged in plain text.
+// A reset also invalidates ALL of the target user's sessions: it bumps
+// users.session_version, and requireAuth / checkSsrAuth 401 any session
+// sealed before the bump (review item 13b). If the admin resets their
+// own password, their own session dies too — they must log in again
+// with the new password.
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   return requireAuth(req, res, async (req, res) => {
     if (req.method !== 'POST') {
@@ -34,7 +39,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
       const passwordHash = await bcrypt.hash(String(newPassword), 10);
-      await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, target.id]);
+      // Bump session_version together with the hash (review item 13b):
+      // every session sealed before this reset — including a stolen
+      // one — fails the version check in requireAuth/checkSsrAuth and
+      // gets a 401. COALESCE covers rows from before the column
+      // existed (the ALTER in lib/database.ts defaults it to 0, but
+      // a very old DB could still hold NULL).
+      await db.run(
+        'UPDATE users SET password_hash = ?, session_version = COALESCE(session_version, 0) + 1 WHERE id = ?',
+        [passwordHash, target.id]
+      );
 
       await logActivity(
         'user_password_reset',

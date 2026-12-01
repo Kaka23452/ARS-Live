@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { getSession } from '@/lib/auth';
-import { getDb } from '@/lib/database';
+import { checkSsrAuth } from '@/lib/authMiddleware';
 import { GetServerSidePropsContext } from 'next';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -8,28 +7,15 @@ import Layout from '@/components/Layout';
 import dayjs from 'dayjs';
 
 export const getServerSideProps = async (context: GetServerSidePropsContext) => {
-  const session = await getSession(context.req, context.res);
-
-  if (!session.user?.isLoggedIn) {
-    return {
-      redirect: {
-        destination: '/auth/login',
-        permanent: false,
-      },
-    };
-  }
-
-  // Verify against the DB (not just the session): a blocked or demoted
-  // admin must not reach this page even with a live session cookie.
-  const db = await getDb();
-  const row = await db.get('SELECT role, status FROM users WHERE id = ?', [session.user.userId]);
-  if (!row || row.role !== 'admin' || (row.status && row.status !== 'active')) {
-    return {
-      redirect: {
-        destination: '/dashboard',
-        permanent: false,
-      },
-    };
+  // Shared SSR guard with the admin check (review item 22b): replaces
+  // the inline DB role/status check with checkSsrAuth({ requireAdmin }),
+  // same behaviour — a blocked/demoted admin must not reach this page
+  // even with a live session cookie, and is sent to /dashboard.
+  // (A session sealed before an admin password reset is also rejected
+  // here, via the session_version check inside the guard.)
+  const auth = await checkSsrAuth(context, { requireAdmin: true });
+  if ('redirect' in auth) {
+    return auth;
   }
 
   return { props: {} };
@@ -67,6 +53,13 @@ export default function UsersPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [liveStreams, setLiveStreams] = useState<LiveItem[]>([]);
   const [liveLoading, setLiveLoading] = useState(true);
+
+  // Reset-password modal state (P1-5): replaces window.prompt() — the
+  // new password is typed into a masked input, never shown in plain text.
+  const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetShowPassword, setResetShowPassword] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
 
   const loadUsers = useCallback(async () => {
     try {
@@ -129,18 +122,37 @@ export default function UsersPage() {
     }
   };
 
-  const handleResetPassword = async (u: UserRow) => {
-    const next = window.prompt(`New password for ${u.email} (min 6 characters):`);
-    if (next === null) return; // cancelled
-    if (next.length < 6) {
+  // P1-5: opens the masked reset modal (was window.prompt() — plaintext,
+  // no masking). The actual reset still goes through the same
+  // POST /api/users/reset-password call as before; no new API route.
+  const handleResetPassword = (u: UserRow) => {
+    setResetTarget(u);
+    setResetPassword('');
+    setResetShowPassword(false);
+  };
+
+  const closeResetModal = () => {
+    setResetTarget(null);
+    setResetPassword('');
+    setResetShowPassword(false);
+  };
+
+  const submitResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (resetPassword.length < 6) {
       toast.error('Password must be at least 6 characters');
       return;
     }
+    setResetLoading(true);
     try {
-      const res = await axios.post('/api/users/reset-password', { userId: u.id, newPassword: next });
+      const res = await axios.post('/api/users/reset-password', { userId: resetTarget.id, newPassword: resetPassword });
       toast.success(res.data.message || 'Password reset');
+      closeResetModal();
     } catch (e: any) {
       toast.error(e.response?.data?.error || 'Failed to reset password');
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -315,6 +327,76 @@ export default function UsersPage() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* Reset-password modal (P1-5): masked input, same overlay/card
+            pattern as components/EditStreamModal.tsx (fixed inset-0
+            backdrop, bg-card panel, X close button, submit + Cancel). */}
+        {resetTarget && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+            <div className="bg-card border border-border rounded-lg p-6 max-w-md w-full">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-semibold text-foreground">Reset password</h2>
+                <button
+                  onClick={closeResetModal}
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label="Close"
+                >
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+              <p className="text-sm text-muted-foreground mb-4">
+                Set a new password for{' '}
+                <span className="text-foreground font-medium">{resetTarget.email}</span>.
+                Their existing sessions are logged out.
+              </p>
+              <form onSubmit={submitResetPassword} className="space-y-4">
+                <div>
+                  <label htmlFor="reset-password" className="block text-sm font-medium text-foreground mb-1">
+                    New password (min 6 characters)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={resetShowPassword ? 'text' : 'password'}
+                      id="reset-password"
+                      value={resetPassword}
+                      onChange={(e) => setResetPassword(e.target.value)}
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 pr-16 bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                      placeholder="New password"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setResetShowPassword((v) => !v)}
+                      className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs font-medium text-muted-foreground hover:text-foreground px-1"
+                      aria-label={resetShowPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {resetShowPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex space-x-3 pt-4">
+                  <button
+                    type="submit"
+                    disabled={resetLoading}
+                    className="flex-1 px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {resetLoading ? 'Resetting...' : 'Reset password'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeResetModal}
+                    className="flex-1 px-4 py-2 bg-secondary text-secondary-foreground rounded-md hover:bg-secondary/80 focus:outline-none focus:ring-2 focus:ring-secondary"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         )}
       </div>

@@ -17,6 +17,9 @@ services:
       # Database
       - DATABASE_PATH=/app/data/streams.db
       
+      # Overlays (must match docker-compose.production.yml)
+      - OVERLAY_DIR=/app/data/overlay-files
+      
       # App
       - NEXT_PUBLIC_APP_NAME=Personal Streaming App
       - NODE_ENV=production

@@ -34,6 +34,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
       const overlayDir = path.join(appConfig.storage.overlayDir, overlay.html_dir);
       await fs.rm(overlayDir, { recursive: true, force: true });
+      // NOTE (REVIEW Fix LATER 25a — NOT removed): the legacy
+      // 'data/overlays' path is still written — lib/overlay.ts keeps each
+      // overlay's Chromium profile at data/overlays/<dir>/chrome-profile
+      // (startChromium/resume paths), so deleting only OVERLAY_DIR would
+      // orphan the profile. Remove this rm only together with that
+      // profile location in lib/overlay.ts; see OVERLAY-STUDIO.md.
       await fs.rm(path.join(process.cwd(), 'data', 'overlays', overlay.html_dir), { recursive: true, force: true });
 
       await db.run('DELETE FROM overlays WHERE id = ? AND user_id = ?', [overlayId, user.userId]);

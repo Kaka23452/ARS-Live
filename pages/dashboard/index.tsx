@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getSession } from '@/lib/auth';
+import { checkSsrAuth } from '@/lib/authMiddleware';
 import { GetServerSidePropsContext } from 'next';
 import axios from 'axios';
 import Link from 'next/link';
@@ -54,15 +54,13 @@ const MetricCard = ({ title, value, subtitle, color, showProgress, progress }: M
 };
 
 export const getServerSideProps = async (context: GetServerSidePropsContext) => {
-  const session = await getSession(context.req, context.res);
-  
-  if (!session.user?.isLoggedIn) {
-    return {
-      redirect: {
-        destination: '/auth/login',
-        permanent: false,
-      },
-    };
+  // Shared SSR guard (review item 22b): the session-only check is
+  // replaced — the DB row is re-read, so a blocked/deleted user (or a
+  // session sealed before an admin password reset) is redirected to
+  // login instead of seeing the page shell.
+  const auth = await checkSsrAuth(context);
+  if ('redirect' in auth) {
+    return auth;
   }
 
   return {
@@ -222,7 +220,7 @@ export default function DashboardPage() {
         <div className="mb-8">
           <h1 className="text-3xl font-bold text-foreground mb-2">Dashboard</h1>
           <p className="text-muted-foreground">
-            Welcome to QC Live - Professional Streaming Application
+            Welcome to ARS Live - Professional Streaming Application
           </p>
         </div>
 

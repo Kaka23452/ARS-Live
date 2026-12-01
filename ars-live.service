@@ -1,0 +1,44 @@
+# ARS-Live — systemd service (example, generic Linux host)
+#
+# Copy to /etc/systemd/system/ars-live.service, adjust the paths and the
+# User, then:
+#   systemctl daemon-reload
+#   systemctl enable --now ars-live
+#   systemctl status ars-live
+#   journalctl -u ars-live -f
+#
+# This runs the STANDALONE server directly — never `npm start` /
+# `next start` (docs say that breaks login). The app reads its secrets
+# from EnvironmentFile (.env.local) — do NOT put secrets in this file.
+# The supervisor (supervisor-generic.sh) is an alternative to this unit:
+# use one or the other, not both at once (two restarts would fight).
+# This unit restarts the server itself (Restart=always); it does NOT
+# restart a tunnel — run the tunnel as its own service, or use
+# supervisor-generic.sh with TUNNEL_CMD instead (see SETUP.md step 6).
+#
+# UNVERIFIED: no live systemd test was run — check the unit on the real
+# host (Ubuntu 24.04) with `systemctl status ars-live` after enabling it.
+
+[Unit]
+Description=ARS Live — 24/7 streaming dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# TODO: change these two paths to your install location and user.
+User=ars-live
+WorkingDirectory=/opt/ars-live
+EnvironmentFile=/opt/ars-live/.env.local
+ExecStart=/usr/local/bin/node /opt/ars-live/.next/standalone/server.js
+Restart=always
+RestartSec=10
+# Node heap cap (adjust to your host; the 4 vCPU / 8 GB host is fine at 2G).
+Environment=NODE_OPTIONS=--max-old-space-size=2048
+# Logs go to the journal (journalctl -u ars-live); server.log rotation
+# in supervisor-generic.sh does not apply here.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

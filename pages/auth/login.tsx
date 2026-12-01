@@ -30,7 +30,7 @@ export default function LoginPage() {
       <div className="max-w-md w-full space-y-8">
         <div>
           <h2 className="mt-6 text-center text-3xl font-extrabold text-foreground">
-            QC Live
+            ARS Live
           </h2>
           <p className="mt-2 text-center text-sm text-muted-foreground">
             Sign in to manage your streams
@@ -90,6 +90,13 @@ export default function LoginPage() {
               Sign up
             </Link>
           </div>
+
+          <div className="text-center text-sm text-muted-foreground">
+            Forgot your password?{' '}
+            <Link href="/auth/forgot-password" className="text-primary hover:underline">
+              Reset it via an admin
+            </Link>
+          </div>
         </form>
       </div>
       
@@ -106,7 +113,7 @@ export default function LoginPage() {
           </a>
         </p>
         <p className="text-xs text-muted-foreground mt-1">
-          © {new Date().getFullYear()} QC Live • Dev Edition
+          © {new Date().getFullYear()} ARS Live • Dev Edition
         </p>
       </div>
     </div>

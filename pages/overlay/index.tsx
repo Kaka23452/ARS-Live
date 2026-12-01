@@ -1,20 +1,18 @@
 import { useState, useEffect, useRef } from 'react';
-import { getSession } from '@/lib/auth';
+import { checkSsrAuth } from '@/lib/authMiddleware';
 import { GetServerSidePropsContext } from 'next';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import Layout from '@/components/Layout';
 
 export const getServerSideProps = async (context: GetServerSidePropsContext) => {
-  const session = await getSession(context.req, context.res);
-
-  if (!session.user?.isLoggedIn) {
-    return {
-      redirect: {
-        destination: '/auth/login',
-        permanent: false,
-      },
-    };
+  // Shared SSR guard (review item 22b): the session-only check is
+  // replaced — the DB row is re-read, so a blocked/deleted user (or a
+  // session sealed before an admin password reset) is redirected to
+  // login instead of seeing the page shell.
+  const auth = await checkSsrAuth(context);
+  if ('redirect' in auth) {
+    return auth;
   }
 
   return { props: {} };
@@ -82,7 +80,7 @@ export default function OverlayStudioPage() {
   const [streamKey, setStreamKey] = useState('');
   const [useBackup, setUseBackup] = useState(false);
   const [rtmpUrl, setRtmpUrl] = useState('');
-  const [quality, setQuality] = useState<'720p' | '1080p'>('720p');
+  const [quality, setQuality] = useState<'720p' | '1080p' | '720p-4000k' | 'auto'>('auto');
   const [htmlFile, setHtmlFile] = useState<File | null>(null);
   const [musicFile, setMusicFile] = useState<File | null>(null);
 
@@ -173,6 +171,19 @@ export default function OverlayStudioPage() {
   // previewed overlay's html_dir, so an overlay can only write to its own
   // image bucket. The iframe sandbox is NOT changed (no allow-same-origin,
   // C2 stays closed).
+  // P2-3 sender checks (Dec 2026): the iframe's origin is OPAQUE, so a
+  // strict `window.location.origin` check would break the bridge — its
+  // messages arrive with ev.origin === 'null'. The allowlist is therefore
+  // exactly 'null' (current sandboxed iframe) or the app origin (only if
+  // the sandbox ever gains allow-same-origin); any other origin is
+  // dropped. On top of that, ev.source must be the preview iframe's own
+  // contentWindow, so a message from any other window is dropped even if
+  // it somehow claims the right origin. Replies still use '*' as the
+  // target origin: the target window has an opaque origin, so there is no
+  // namable origin to target — '*' is unavoidable there. The replies are
+  // safe anyway: they go only to the validated ev.source (never
+  // broadcast) and carry only that overlay's own result data.
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const selectedDirRef = useRef<string | null>(null);
   useEffect(() => {
     selectedDirRef.current = selected?.html_dir || null;
@@ -181,15 +192,53 @@ export default function OverlayStudioPage() {
   useEffect(() => {
     const onMsg = async (ev: MessageEvent) => {
       try {
+        // P2-3: only the sandboxed preview iframe may talk to this bridge.
+        // Its origin is opaque ('null'); the app origin is allowed too so
+        // the bridge survives a future sandbox change, nothing else is.
+        if (ev.origin !== 'null' && ev.origin !== window.location.origin) return;
+        // And the sender must actually BE the preview iframe, not just
+        // claim its origin (e.g. another window/tab that got a reference).
+        const previewWin = previewIframeRef.current?.contentWindow;
+        if (!previewWin || ev.source !== previewWin) return;
         const d: any = ev && (ev as any).data;
         if (!d || typeof d !== 'object') return;
-        if (d.type !== 'qc-image-upload' && d.type !== 'qc-image-delete' && d.type !== 'qc-image-list' && d.type !== 'qc-image-fetch') return;
+        // Correlation ids are echoed back in replies: only a short string
+        // is accepted (the overlay sends e.g. 'u3_kx2…'). qc-image-delete
+        // sends no id, so a missing id is fine — a wrong-typed one is not.
+        if (d.id !== undefined && (typeof d.id !== 'string' || d.id.length === 0 || d.id.length > 128)) return;
+        if (d.type !== 'qc-image-upload' && d.type !== 'qc-image-delete' && d.type !== 'qc-image-list' && d.type !== 'qc-image-fetch' && d.type !== 'qc-state-save') return;
         const dir = String(d.dir || '');
         if (!/^[a-f0-9]{32}$/.test(dir)) return;
         if (dir !== selectedDirRef.current) return;
         // V641: list the overlay's server images, so the dashboard can
         // discover them without a localStorage registry (blocked in the
         // sandboxed preview iframe).
+        if (d.type === 'qc-state-save') {
+          // State sync via the parent (overlay-serve injected script):
+          // the sandboxed iframe has no session cookie, so its direct
+          // POST to /api/overlay-state gets 401. It hands the state to
+          // this parent page instead, which POSTs with the session.
+          // Without this, preview edits (admin changes, Discord events)
+          // never reach state.json, and the stream never sees them.
+          // The body is the same JSON the script would POST directly;
+          // the server validates it the same way (state + clientId).
+          try {
+            const body = typeof d.body === 'string' ? d.body : '';
+            let ok = false;
+            let updatedAt: number | null = null;
+            if (body) {
+              const r = await fetch('/api/overlay-state/' + dir, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain' },
+                body,
+              });
+              ok = r.ok;
+              try { const j = await r.json(); if (j && j.updatedAt) updatedAt = Number(j.updatedAt); } catch (e) {}
+            }
+            try { (ev.source as any)?.postMessage({ type: 'qc-state-save-result', id: d.id, ok, updatedAt }, '*'); } catch (e) {}
+          } catch (e) {}
+          return;
+        }
         if (d.type === 'qc-image-list') {
           let files: string[] = [];
           try {
@@ -261,6 +310,17 @@ export default function OverlayStudioPage() {
           if (r.ok) {
             const j = await r.json();
             if (j && j.ok && j.url) url = String(j.url);
+          } else {
+            // A definite server rejection (413 quota/full, 429 rate
+            // limit, 400 bad image): the direct retry from the iframe
+            // would fail identically, so tell the user NOW — otherwise
+            // the overlay silently falls back to a preview-only
+            // IndexedDB ref and the image never reaches the stream.
+            // Network/timeout failures stay silent: the direct retry
+            // may still succeed.
+            let msg = '';
+            try { const j = await r.json(); msg = String(j?.error || ''); } catch (e) {}
+            if (msg) toast.error(`Image upload rejected by the server (${msg}) — this image will NOT show on the stream.`);
           }
         } catch (e) {}
         try { (ev.source as any)?.postMessage({ type: 'qc-image-upload-result', id: d.id, url }, '*'); } catch (e) {}
@@ -408,6 +468,7 @@ export default function OverlayStudioPage() {
                 {previewUrl ? (
                   <iframe
                     key={`${previewUrl}#${previewNonce}`}
+                    ref={previewIframeRef}
                     src={previewUrl}
                     title="Overlay preview"
                     // C2: NO allow-same-origin. With allow-scripts +
@@ -438,9 +499,11 @@ export default function OverlayStudioPage() {
 
               <p className="text-xs text-muted-foreground mt-3">
                 Preview shows exactly what the stream sees ({previewW}x{previewH}, scaled to fit).
-                Turn Interact ON to click inside the page. Note: changes you make here
-                are saved in YOUR browser only — the streamed copy runs in the
-                server&apos;s browser with its own fresh storage.
+                Turn Interact ON to click inside the page. Changes you make here sync to
+                the server and reach the stream (the preview sends them through this
+                page, which has your login); the stream picks them up within a few
+                seconds. Images you upload go to the server too, so they show on the
+                stream as well — if an upload is rejected, you will see an error here.
               </p>
 
               {runningOverlay && status?.runtime && (
@@ -683,12 +746,21 @@ export default function OverlayStudioPage() {
                     <select
                       id="overlay-quality"
                       value={quality}
-                      onChange={(e) => setQuality(e.target.value as '720p' | '1080p')}
+                      onChange={(e) => setQuality(e.target.value as '720p' | '1080p' | '720p-4000k' | 'auto')}
                       className="w-full px-3 py-2 bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                     >
-                      <option value="720p">720p (2.5 Mbps) — recommended on this VPS</option>
-                      <option value="1080p">1080p (4.5 Mbps)</option>
+                      <option value="auto">Auto (recommended) — starts 720p @ 30fps</option>
+                      <option value="720p">720p @ 30fps (3 Mbps)</option>
+                      <option value="720p-4000k">720p @ 30fps (4 Mbps)</option>
+                      <option value="1080p">1080p @ 60fps (12 Mbps)</option>
                     </select>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Only two qualities: 720p @ 30fps or 1080p @ 60fps. Auto
+                      starts at 720p and steps up only if the box proves it
+                      can hold it — 1080p @ 60fps needs ~2 CPU cores per
+                      stream and 24 Mbps measured upload. FPS never goes
+                      below 30.
+                    </p>
                   </div>
 
                   <button
@@ -784,8 +856,8 @@ export default function OverlayStudioPage() {
 
                 <div className="mt-6 pt-4 border-t border-border text-xs text-muted-foreground space-y-2">
                   <p><strong className="text-foreground">How it works:</strong> the HTML runs in a browser on the server (at the overlay&apos;s Width × Height from Browser Source Properties, default 1920x1080), FFmpeg captures that screen and mixes your looped music, then streams to YouTube.</p>
-                  <p><strong className="text-foreground">First run:</strong> the server browser starts with empty storage — if your page needs settings saved in the browser, use its own import/export if it has one.</p>
-                  <p><strong className="text-foreground">One at a time:</strong> starting an overlay stops any other running overlay.</p>
+                  <p><strong className="text-foreground">First run:</strong> the server browser starts with empty storage, so it loads the last saved state from the server — edits you make in the preview sync there within seconds. If your page needs settings the preview never saved, use its own import/export if it has one.</p>
+                  <p><strong className="text-foreground">Up to 3 at a time:</strong> each user runs at most one live stream, and the server runs at most 3 live streams in total — starting a fourth is refused until one stops.</p>
                   <p><strong className="text-foreground">If the stream drops:</strong> the studio restarts it automatically (up to 3 tries), then shows the error here.</p>
                 </div>
               </div>

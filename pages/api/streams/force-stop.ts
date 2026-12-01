@@ -39,8 +39,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           await stopStream(row.id, 'API /api/streams/force-stop');
           setStreamStopped(row.id);
         }
-        // Mark any of this user's streams that still show running as stopped.
-        await db.run('UPDATE streams SET status = ?, pid = NULL WHERE status = ? AND user_id = ?', ['stopped', 'running', user.userId]);
+        // NOTE (Fix 4): no blanket "mark all running as stopped" here.
+        // stopStream() above marks a row 'stopped' only after its FFmpeg
+        // death is verified; a row still 'running' after the loop means
+        // its process could not be confirmed dead, and marking it
+        // 'stopped' would hide a live orphan that no API could stop again.
       }
       
       res.status(200).json({ 

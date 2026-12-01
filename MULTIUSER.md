@@ -1,6 +1,6 @@
-# QC-Live — Multi-User (signup / login, per-user isolation) + Real Admin Controls
+# ARS-Live — Multi-User (signup / login, per-user isolation) + Real Admin Controls
 
-> **Deploy THIS zip, not the v1 `qc-live-multiuser-deploy.zip`.** This package
+> **Deploy THIS zip, not the v1 `ars-live-multiuser-deploy.zip`.** This package
 > supersedes v1: it contains everything from v1 (multi-user signup/login,
 > per-user isolation) PLUS the real admin controls below. The user has NOT
 > deployed v1 yet — v1 must not be deployed.
@@ -117,9 +117,9 @@ only down for ~10 seconds at the restart step; the tunnel link does not change.
 
 ```bash
 # 0. Download this zip to the sandbox (link from Muse) and extract it
-#    into /root/qc-live (it contains only the changed files):
-cd /root/qc-live
-python3 -c "import zipfile; zipfile.ZipFile('/tmp/multiuser-admin.zip').extractall('/root/qc-live'); print('DONE')"
+#    into /root/ars-live (it contains only the changed files):
+cd /root/ars-live
+python3 -c "import zipfile; zipfile.ZipFile('/tmp/multiuser-admin.zip').extractall('/root/ars-live'); print('DONE')"
 ls lib/database.ts pages/auth/signup.tsx lib/admin.ts pages/api/admin/live-streams.ts   # all must exist
 
 # 1. Stop the supervisor first (it restarts the server if it dies),
@@ -140,10 +140,10 @@ cp -r .next/static .next/standalone/.next/static
 cp -r public .next/standalone/public
 
 # 4. Start the server the STANDALONE way (next start corrupts the bcrypt hash)
-cd /root/qc-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
+cd /root/ars-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
 
 # 5. Restart the supervisor
-setsid nohup bash /root/qc-live/supervisor.sh > /root/qc-live/supervisor.log 2>&1 < /dev/null &
+setsid nohup bash /root/ars-live/supervisor.sh > /root/ars-live/supervisor.log 2>&1 < /dev/null &
 
 # 6. Verify
 sleep 3
@@ -254,10 +254,10 @@ same pattern as before, one command at a time. The server is only down for
 ~10 seconds at the restart step; the tunnel link does not change.
 
 ```bash
-# 0. Download this zip to the sandbox and extract it into /root/qc-live
+# 0. Download this zip to the sandbox and extract it into /root/ars-live
 #    (it contains only the changed files):
-cd /root/qc-live
-python3 -c "import zipfile; zipfile.ZipFile('/tmp/realmonitor.zip').extractall('/root/qc-live'); print('DONE')"
+cd /root/ars-live
+python3 -c "import zipfile; zipfile.ZipFile('/tmp/realmonitor.zip').extractall('/root/ars-live'); print('DONE')"
 ls pages/api/system/stats.ts pages/dashboard/index.tsx   # both must exist
 
 # 1. Stop the supervisor first, then stop the server (process is named
@@ -277,10 +277,10 @@ cp -r .next/static .next/standalone/.next/static
 cp -r public .next/standalone/public
 
 # 4. Start the server the STANDALONE way (next start corrupts the bcrypt hash)
-cd /root/qc-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
+cd /root/ars-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
 
 # 5. Restart the supervisor
-setsid nohup bash /root/qc-live/supervisor.sh > /root/qc-live/supervisor.log 2>&1 < /dev/null &
+setsid nohup bash /root/ars-live/supervisor.sh > /root/ars-live/supervisor.log 2>&1 < /dev/null &
 
 # 6. Verify — log in as admin first, then check the stats (needs the
 #    session cookie; in the browser just open the dashboard and watch
@@ -302,7 +302,7 @@ not a fixed 1ms.
 
 A read-only code review + terminal verification on the sandbox found 2
 CRITICAL and 2 HIGH bugs. All four are fixed in this build
-(`qc-live-securityfix-deploy.zip`, on top of the deployed build).
+(`ars-live-securityfix-deploy.zip`, on top of the deployed build).
 
 ### What was wrong, and what changed
 
@@ -384,14 +384,14 @@ stderr is masked before it is logged or kept as error output.
 # 0. FIRST add NODE_ENV=production to .env.local (the session cookie is
 #    only Secure when NODE_ENV=production; without it the cookie is not
 #    Secure). AUTH_PASSWORD and SESSION_SECRET are already set — verify:
-grep -c "^AUTH_PASSWORD=" /root/qc-live/.env.local   # must print 1
-grep -c "^SESSION_SECRET=" /root/qc-live/.env.local  # must print 1
-echo "NODE_ENV=production" >> /root/qc-live/.env.local
-grep -c "^NODE_ENV=production" /root/qc-live/.env.local  # must print 1
+grep -c "^AUTH_PASSWORD=" /root/ars-live/.env.local   # must print 1
+grep -c "^SESSION_SECRET=" /root/ars-live/.env.local  # must print 1
+echo "NODE_ENV=production" >> /root/ars-live/.env.local
+grep -c "^NODE_ENV=production" /root/ars-live/.env.local  # must print 1
 
-# 1. Download + extract the zip on top of /root/qc-live
+# 1. Download + extract the zip on top of /root/ars-live
 cd /tmp && wget -O securityfix.zip "<LINK>"
-cd /root/qc-live && python3 -c "import zipfile; zipfile.ZipFile('/tmp/securityfix.zip').extractall('/root/qc-live'); print('DONE')"
+cd /root/ars-live && python3 -c "import zipfile; zipfile.ZipFile('/tmp/securityfix.zip').extractall('/root/ars-live'); print('DONE')"
 
 # 2. Stop supervisor + server (supervisor FIRST, or it restarts the server)
 pkill -f supervisor.sh; pkill -f "next-serve[r]"; sleep 2
@@ -402,16 +402,16 @@ npm ci && npm run build
 
 # 4. Static copy + start the server the STANDALONE way
 cp -r .next/static .next/standalone/.next/static && cp -r public .next/standalone/public
-cd /root/qc-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
+cd /root/ars-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
 
 # 5. Restart the supervisor
-setsid nohup bash /root/qc-live/supervisor.sh > /root/qc-live/supervisor.log 2>&1 < /dev/null &
+setsid nohup bash /root/ars-live/supervisor.sh > /root/ars-live/supervisor.log 2>&1 < /dev/null &
 
 # 6. Verify
 sleep 3
 curl -s http://localhost:3000/api/health
-grep -c "rtmp://" /root/qc-live/server.log   # 0 (no stream has run yet)
-grep -rn "allow-same-origin" /root/qc-live/pages/overlay/index.tsx  # only the comment, not the sandbox attribute
+grep -c "rtmp://" /root/ars-live/server.log   # 0 (no stream has run yet)
+grep -rn "allow-same-origin" /root/ars-live/pages/overlay/index.tsx  # only the comment, not the sandbox attribute
 ```
 
 **Verify in the browser:** log in, open Overlay Studio — upload any HTML
@@ -461,11 +461,11 @@ so this should not affect anyone.)
   4500k, with `-minrate` equal to the target in both encoders so static
   frames are padded instead of dropping to ~400 Kbps.
 
-**Deploy (on the sandbox, in /root/qc-live) — same pattern as before:**
+**Deploy (on the sandbox, in /root/ars-live) — same pattern as before:**
 
 ```bash
 cd /tmp && wget -O overlayfix.zip "<download-link>" && ls -la overlayfix.zip
-cd /root/qc-live && python3 -c "import zipfile; zipfile.ZipFile('/tmp/overlayfix.zip').extractall('/root/qc-live'); print('DONE')"
+cd /root/ars-live && python3 -c "import zipfile; zipfile.ZipFile('/tmp/overlayfix.zip').extractall('/root/ars-live'); print('DONE')"
 # Verify the fix landed:
 grep -c "OBS_DEFAULT_CSS\|custom_css" pages/overlay/index.tsx pages/api/overlay-serve/[...path].ts
 grep -c "\-g 60" lib/overlay.ts lib/ffmpeg.ts
@@ -476,9 +476,9 @@ ps aux | grep "next-serve[r]" | grep -v grep   # must print nothing
 npm ci && npm run build
 # Static copy + start the server the STANDALONE way:
 cp -r .next/static .next/standalone/.next/static && cp -r public .next/standalone/public
-cd /root/qc-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
+cd /root/ars-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &
 # Restart the supervisor:
-setsid nohup bash /root/qc-live/supervisor.sh > /root/qc-live/supervisor.log 2>&1 < /dev/null &
+setsid nohup bash /root/ars-live/supervisor.sh > /root/ars-live/supervisor.log 2>&1 < /dev/null &
 # Verify:
 sleep 3
 curl -s http://localhost:3000/api/health
@@ -544,9 +544,9 @@ cap to 1.
 
 Same deploy pattern as the earlier fixes:
 
-1. Download `qc-live-concurrent-deploy.zip` to the sandbox and extract it
+1. Download `ars-live-concurrent-deploy.zip` to the sandbox and extract it
    on top of the deployed build:
-   `cd /root/qc-live && curl -sL -o /tmp/concurrent.zip "<download-url>" && unzip -o /tmp/concurrent.zip`
+   `cd /root/ars-live && curl -sL -o /tmp/concurrent.zip "<download-url>" && unzip -o /tmp/concurrent.zip`
 2. Stop the supervisor and the server first (a live stream stops — this is
    expected):
    `pkill -f supervisor.sh; pkill -f next-server; sleep 2`
@@ -556,16 +556,16 @@ Same deploy pattern as the earlier fixes:
    `cp -r .next/static .next/standalone/.next/static && cp -r public .next/standalone/public`
 5. Start the standalone server (it loads `.env.local`, including the data
    env vars):
-   `cd /root/qc-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &`
+   `cd /root/ars-live && env $(cat .env.local) nohup node .next/standalone/server.js > server.log 2>&1 &`
 6. Restart the supervisor:
-   `setsid nohup bash /root/qc-live/supervisor.sh > /root/qc-live/supervisor.log 2>&1 < /dev/null &`
+   `setsid nohup bash /root/ars-live/supervisor.sh > /root/ars-live/supervisor.log 2>&1 < /dev/null &`
 7. Verify: `curl -s http://localhost:3000/api/health` → `{"status":"healthy",...}`;
    log in as admin and confirm the dashboard loads.
 
 NOTE: the sandbox currently has NO overlays (the previous one was wiped by
 a rebuild before the data env vars existed; the user will re-create it
-after deploy). The data env vars `DATABASE_PATH=/root/qc-live/data/streams.db`
-+ `OVERLAY_DIR=/root/qc-live/data/overlay-files` are already set in the
+after deploy). The data env vars `DATABASE_PATH=/root/ars-live/data/streams.db`
++ `OVERLAY_DIR=/root/ars-live/data/overlay-files` are already set in the
 sandbox `.env.local` — the deploy must NOT remove them, and data must stay
 outside `.next/` (a rebuild wipes `.next/standalone/`). Video uploads stay
 under `./public/uploads` — back up `.next/standalone/public/uploads/`

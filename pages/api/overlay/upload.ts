@@ -93,18 +93,26 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       await fs.mkdir(overlayDir, { recursive: true });
 
       const htmlFilename = path.basename(htmlFile.originalFilename || 'index.html');
-      const htmlBuffer = await fs.readFile(htmlFile.filepath);
-      await fs.writeFile(path.join(overlayDir, htmlFilename), htmlBuffer);
+      // formidable already spooled the upload to disk: copy the temp file
+      // instead of loading the whole file into RAM with fs.readFile.
+      await fs.copyFile(htmlFile.filepath, path.join(overlayDir, htmlFilename));
 
       let musicFilename: string | null = null;
       if (musicFile) {
         musicFilename = path.basename(musicFile.originalFilename || 'music.mp3');
-        const musicBuffer = await fs.readFile(musicFile.filepath);
-        await fs.writeFile(path.join(overlayDir, musicFilename), musicBuffer);
+        await fs.copyFile(musicFile.filepath, path.join(overlayDir, musicFilename));
       }
 
       const db = await getDb();
       const user = getSessionUser(req)!;
+      // Only two qualities exist (Dec 2026, Samat): 720p @ 30fps or
+      // 1080p @ 60fps, plus 'auto' (start 720p30, step up on live stats)
+      // and the middle ladder step '720p-4000k'. Anything else falls
+      // back to 720p — never store an unknown value the resolver cannot
+      // read (the old code coerced every non-1080p value, including
+      // 'auto', silently to 720p).
+      const storedQuality =
+        quality === '1080p' || quality === '720p-4000k' || quality === 'auto' ? quality : '720p';
       const result = await db.run(
         `INSERT INTO overlays
           (name, html_dir, html_filename, html_original_name, music_filename, music_original_name, rtmp_url, quality, width, height, custom_css, fit_to_screen, status, user_id)
@@ -117,7 +125,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           musicFilename,
           musicFile ? musicFile.originalFilename : null,
           rtmpUrl,
-          quality === '1080p' ? '1080p' : '720p',
+          storedQuality,
           width,
           height,
           customCss,
@@ -136,7 +144,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         htmlDir,
         htmlFilename,
         musicFilename,
-        quality: quality === '1080p' ? '1080p' : '720p',
+        quality: storedQuality,
         width,
         height,
         fitToScreen,

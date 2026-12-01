@@ -31,7 +31,7 @@ export default function SignupPage() {
       <div className="max-w-md w-full space-y-8">
         <div>
           <h2 className="mt-6 text-center text-3xl font-extrabold text-foreground">
-            QC Live
+            ARS Live
           </h2>
           <p className="mt-2 text-center text-sm text-muted-foreground">
             Create your account to manage your streams
@@ -121,7 +121,7 @@ export default function SignupPage() {
           </a>
         </p>
         <p className="text-xs text-muted-foreground mt-1">
-          © {new Date().getFullYear()} QC Live • Dev Edition
+          © {new Date().getFullYear()} ARS Live • Dev Edition
         </p>
       </div>
     </div>

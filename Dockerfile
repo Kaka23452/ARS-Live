@@ -1,4 +1,4 @@
-FROM node:18-alpine AS base
+FROM node:20-alpine AS base
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -31,8 +31,12 @@ ENV NODE_ENV production
 # Uncomment the following line in case you want to disable telemetry during runtime.
 # ENV NEXT_TELEMETRY_DISABLED 1
 
-# Install ffmpeg
-RUN apk add --no-cache ffmpeg
+# Install ffmpeg + Xvfb + Chromium: the overlay pipeline (lib/overlay.ts)
+# spawns Xvfb and Chromium and FFmpeg captures the virtual display, so a
+# Docker image with only FFmpeg cannot run overlay streams at all.
+# (UNVERIFIED: no Docker build was run — if `apk add` fails on a package
+# name here, fix the name for Alpine and rebuild.)
+RUN apk add --no-cache ffmpeg xvfb chromium
 
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
@@ -58,5 +62,11 @@ USER nextjs
 EXPOSE 3000
 
 ENV PORT 3000
+
+# Genuine liveness check (hits the DB-backed endpoint, not just "/").
+# wget is used because it ships in the Alpine image (same probe the
+# production compose file uses).
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=40s \
+  CMD wget -q --spider http://localhost:3000/api/health || exit 1
 
 CMD ["node", "server.js"]

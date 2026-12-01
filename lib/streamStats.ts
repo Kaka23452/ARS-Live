@@ -10,12 +10,16 @@ export interface StreamStats {
   lastUpdate: Date;
   errors: string[];
   quality: 'excellent' | 'good' | 'fair' | 'poor';
+  // Preset target bitrate in kbps (720p: 3000, 1080p @ 60fps: 12000) when the
+  // caller knows it — quality scoring compares against this, not a
+  // hardcoded guess. Set by updateStreamStats() / overlay stats.
+  targetBitrate?: number;
 }
 
 // In-memory storage for stream statistics
 const streamStatsMap = new Map<number, StreamStats>();
 
-export function updateStreamStats(streamId: number, data: string) {
+export function updateStreamStats(streamId: number, data: string, targetBitrateKbps?: number) {
   // Parse FFmpeg output for statistics
   const stats = streamStatsMap.get(streamId) || {
     streamId,
@@ -83,14 +87,21 @@ export function updateStreamStats(streamId: number, data: string) {
     stats.droppedFrames = parseInt(dropMatch[3]);
   }
 
+  // Remember the preset target when the caller passes it (lib/ffmpeg.ts
+  // passes qualityPresets[quality].videoBitrate), so quality scoring
+  // below compares against the real target instead of a hardcoded 2500.
+  if (targetBitrateKbps !== undefined) {
+    stats.targetBitrate = targetBitrateKbps;
+  }
+
   // Calculate quality based on metrics
-  stats.quality = calculateStreamQuality(stats);
+  stats.quality = calculateStreamQuality(stats, targetBitrateKbps);
   stats.lastUpdate = new Date();
 
   streamStatsMap.set(streamId, stats);
 }
 
-export function calculateStreamQuality(stats: StreamStats): 'excellent' | 'good' | 'fair' | 'poor' {
+export function calculateStreamQuality(stats: StreamStats, targetBitrateKbps?: number): 'excellent' | 'good' | 'fair' | 'poor' {
   let score = 100;
 
   // Speed factor (ideal is 0.95-1.05x)
@@ -108,7 +119,13 @@ export function calculateStreamQuality(stats: StreamStats): 'excellent' | 'good'
   }
 
   // Bitrate factor (should be stable)
-  const targetBitrate = 2500; // Assuming 720p default
+  // Compare against the stream's own preset target (720p: 3000 kbps,
+  // 1080p @ 60fps: 12000 kbps — see lib/ffmpeg.ts qualityPresets), passed in by
+  // the caller or stored on the stats. The old hardcoded 2500 scored a
+  // correct 1080p/4500k stream as ~80% over target and a correct
+  // 720p/3000k stream as 20% over. 2500 below is only the last-resort
+  // fallback for callers that never supplied a preset.
+  const targetBitrate = targetBitrateKbps ?? stats.targetBitrate ?? 2500;
   const bitrateDiff = Math.abs(stats.bitrate - targetBitrate) / targetBitrate;
   if (bitrateDiff > 0.3) {
     score -= 20;

@@ -22,21 +22,28 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const thumbnailDir = path.join(config.storage.uploadDir, 'thumbnails');
     const fullPath = path.join(thumbnailDir, filename);
 
-    // Security: Ensure the path doesn't escape the thumbnail directory
+    // Security: Ensure the path doesn't escape the thumbnail directory.
+    // The trailing path.sep matters: a bare startsWith also matches a
+    // sibling directory (e.g. thumbnails-evil). The == case stays
+    // allowed — the path IS the base directory itself, so it is inside.
     const resolvedPath = path.resolve(fullPath);
     const resolvedThumbnailDir = path.resolve(thumbnailDir);
-    
-    if (!resolvedPath.startsWith(resolvedThumbnailDir)) {
+
+    if (resolvedPath !== resolvedThumbnailDir && !resolvedPath.startsWith(resolvedThumbnailDir + path.sep)) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
     // Ownership check: find the video this thumbnail belongs to.
+    // Exact match on the reconstructed video filename — the old
+    // `WHERE filename LIKE '<base>.%'` let LIKE wildcards (% / _) in a
+    // crafted basename match another video's row. The extension is one
+    // of the isVideoFile() allowlist (lib/storage.ts), so try each.
     const user = getSessionUser(req)!;
     const base = path.basename(filename).replace(/_thumb\.jpg$/i, '');
     const db = await getDb();
     const video = await db.get(
-      'SELECT user_id FROM videos WHERE filename LIKE ?',
-      [`${base}.%`]
+      'SELECT user_id FROM videos WHERE filename IN (?, ?, ?, ?, ?)',
+      ['.mp4', '.avi', '.mov', '.mkv', '.webm'].map((ext) => `${base}${ext}`)
     );
     if (!video || video.user_id !== user.userId) {
       return res.status(404).json({ error: 'File not found' });

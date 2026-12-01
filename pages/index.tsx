@@ -1,18 +1,16 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/router';
-import { getSession } from '@/lib/auth';
+import { checkSsrAuth } from '@/lib/authMiddleware';
 import { GetServerSidePropsContext } from 'next';
 
 export const getServerSideProps = async (context: GetServerSidePropsContext) => {
-  const session = await getSession(context.req, context.res);
-  
-  if (!session.user?.isLoggedIn) {
-    return {
-      redirect: {
-        destination: '/auth/login',
-        permanent: false,
-      },
-    };
+  // Shared SSR guard (review item 22b): the session-only check is
+  // replaced — the DB row is re-read, so a blocked/deleted user (or a
+  // session sealed before an admin password reset) is redirected to
+  // login instead of seeing the page shell.
+  const auth = await checkSsrAuth(context);
+  if ('redirect' in auth) {
+    return auth;
   }
 
   return {

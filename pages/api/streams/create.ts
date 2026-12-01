@@ -16,6 +16,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(400).json({ error: 'Missing required fields' });
     }
 
+    // Quality: 'auto' lets lib/autoBalance.ts pick from this host's CPU +
+    // measured upload at start time; the ladder ids are explicit steps.
+    // Anything else is rejected — the old code stored whatever string
+    // arrived, and startStream would then look up an undefined preset.
+    const allowedQualities = ['720p', '1080p', '720p-4000k', 'auto'];
+    if (quality !== undefined && quality !== null && !allowedQualities.includes(quality)) {
+      return res.status(400).json({ error: `Invalid quality. Use one of: ${allowedQualities.join(', ')}` });
+    }
     // C1: reject a crafted RTMP URL before it is stored (shell metachars
     // such as $ ` ; " must never reach a shell command or a log line).
     const urlError = validateRtmpUrl(rtmpUrl);

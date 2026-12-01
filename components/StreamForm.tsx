@@ -11,17 +11,43 @@ interface StreamFormProps {
   onSuccess: () => void;
 }
 
+// Mask an RTMP URL for display: the stream key (last path segment) is
+// never rendered in full — only its last 4 characters, so a screenshot,
+// screen share or shoulder-surf can't leak the key. The base URL is
+// shown as-is.
+function maskRtmpUrl(url: string): string {
+  const slash = url.lastIndexOf('/');
+  if (slash === -1) return '****';
+  const tail = url.slice(slash + 1);
+  const [keyPart, ...queryParts] = tail.split('?');
+  const visible = keyPart.length > 4 ? keyPart.slice(-4) : '';
+  return (
+    url.slice(0, slash + 1) +
+    '****' +
+    visible +
+    (queryParts.length ? `?${queryParts.join('?')}` : '')
+  );
+}
+
 export default function StreamForm({ onSuccess }: StreamFormProps) {
   const [videos, setVideos] = useState<Video[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [platform, setPlatform] = useState<'youtube' | 'custom'>('youtube');
   const [streamKey, setStreamKey] = useState('');
+  const [showStreamKey, setShowStreamKey] = useState(false);
+  const [showRtmpUrl, setShowRtmpUrl] = useState(false);
   const [useBackup, setUseBackup] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
     videoId: '',
     rtmpUrl: '',
-    quality: '720p',
+    // 'auto' (recommended): lib/autoBalance.ts picks the starting preset
+    // from this host's CPU + measured upload — always 720p @ 30fps
+    // (3 Mbps) first, stepping up only if live stats prove the box keeps
+    // up. Explicit 720p/1080p still work as before. Only two qualities
+    // exist: 720p @ 30fps or 1080p @ 60fps (12 Mbps); fps never goes
+    // below 30.
+    quality: 'auto',
     loopEnabled: true,
   });
 
@@ -74,7 +100,7 @@ export default function StreamForm({ onSuccess }: StreamFormProps) {
         name: '',
         videoId: '',
         rtmpUrl: '',
-        quality: '720p',
+        quality: 'auto',
         loopEnabled: true,
       });
       setStreamKey('');
@@ -198,11 +224,11 @@ export default function StreamForm({ onSuccess }: StreamFormProps) {
             </label>
             <div className={`relative transition-all duration-200 ${streamKey ? 'shadow-sm' : ''}`}>
               <input
-                type="text"
+                type={showStreamKey ? 'text' : 'password'}
                 id="streamKey"
                 value={streamKey}
                 onChange={(e) => setStreamKey(e.target.value)}
-                className={`w-full px-3 py-2 border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary transition-all duration-200 ${
+                className={`w-full px-3 py-2 pr-16 border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary transition-all duration-200 ${
                   streamKey 
                     ? 'bg-green-50 dark:bg-green-950/20 border-green-300 dark:border-green-800' 
                     : 'bg-input border-border'
@@ -210,8 +236,16 @@ export default function StreamForm({ onSuccess }: StreamFormProps) {
                 placeholder="xxxx-xxxx-xxxx-xxxx"
                 required
               />
+              <button
+                type="button"
+                onClick={() => setShowStreamKey((v) => !v)}
+                className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs font-medium text-muted-foreground hover:text-foreground px-1"
+                aria-label={showStreamKey ? 'Hide stream key' : 'Show stream key'}
+              >
+                {showStreamKey ? 'Hide' : 'Show'}
+              </button>
               {streamKey && (
-                <div className="absolute right-2 top-1/2 transform -translate-y-1/2">
+                <div className="absolute right-12 top-1/2 transform -translate-y-1/2">
                   <svg className="w-5 h-5 text-green-600 dark:text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
@@ -249,8 +283,11 @@ export default function StreamForm({ onSuccess }: StreamFormProps) {
                 <svg className="w-4 h-4 text-green-600 dark:text-green-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                 </svg>
-                <code className="text-xs text-green-800 dark:text-green-200 break-all">{formData.rtmpUrl}</code>
+                <code className="text-xs text-green-800 dark:text-green-200 break-all">{maskRtmpUrl(formData.rtmpUrl)}</code>
               </div>
+              <p className="mt-1 text-xs text-green-700 dark:text-green-300">
+                Stream key hidden — only its last 4 characters are shown.
+              </p>
             </div>
           )}
         </>
@@ -259,15 +296,25 @@ export default function StreamForm({ onSuccess }: StreamFormProps) {
           <label htmlFor="rtmpUrl" className="block text-sm font-medium text-foreground mb-1">
             Custom RTMP URL
           </label>
-          <input
-            type="text"
-            id="rtmpUrl"
-            value={formData.rtmpUrl}
-            onChange={(e) => setFormData({ ...formData, rtmpUrl: e.target.value })}
-            className="w-full px-3 py-2 bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-            placeholder="rtmp://your.server/live/stream_key"
-            required
-          />
+          <div className="relative">
+            <input
+              type={showRtmpUrl ? 'text' : 'password'}
+              id="rtmpUrl"
+              value={formData.rtmpUrl}
+              onChange={(e) => setFormData({ ...formData, rtmpUrl: e.target.value })}
+              className="w-full px-3 py-2 pr-16 bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+              placeholder="rtmp://your.server/live/stream_key"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowRtmpUrl((v) => !v)}
+              className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs font-medium text-muted-foreground hover:text-foreground px-1"
+              aria-label={showRtmpUrl ? 'Hide RTMP URL' : 'Show RTMP URL'}
+            >
+              {showRtmpUrl ? 'Hide' : 'Show'}
+            </button>
+          </div>
           <p className="mt-1 text-xs text-muted-foreground">
             Enter your Twitch, Facebook, or other platform's RTMP URL
           </p>
@@ -284,9 +331,19 @@ export default function StreamForm({ onSuccess }: StreamFormProps) {
           onChange={(e) => setFormData({ ...formData, quality: e.target.value })}
           className="w-full px-3 py-2 bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
         >
-          <option value="720p">720p (2 Mbps)</option>
-          <option value="1080p">1080p (3.5 Mbps)</option>
+          <option value="auto">Auto (recommended) — starts 720p @ 30fps</option>
+          <option value="720p">720p @ 30fps (3 Mbps)</option>
+          <option value="720p-4000k">720p @ 30fps (4 Mbps)</option>
+          <option value="1080p">1080p @ 60fps (12 Mbps)</option>
         </select>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Auto starts at 720p @ 30fps and steps up (720p 4 Mbps, then
+          1080p @ 60fps) only if live stats prove the box keeps up — 1080p
+          @ 60fps needs ~2 CPU cores per stream and 24 Mbps measured
+          upload. FPS never goes below 30. Live recommendations:
+          GET /api/streams/auto-balance. The actual preset used is shown
+          after start.
+        </p>
       </div>
 
       <div className="flex items-center">

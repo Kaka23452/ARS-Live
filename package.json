@@ -1,18 +1,22 @@
 {
-  "name": "qc-live",
+  "name": "ars-live",
   "version": "1.0.0",
-  "description": "QC Live - Professional Streaming Application",
+  "description": "ARS Live - Professional Streaming Application",
   "author": "Himanshu-HIVEcorp",
   "repository": {
     "type": "git",
-    "url": "https://github.com/himanshu-hivecorp"
+    "url": "https://github.com/Kaka23452/ARS-Live"
   },
   "private": true,
+  "engines": {
+    "node": "20.x"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "typecheck": "tsc --noEmit",
     "db:setup": "node scripts/setup-db.js",
     "db:migrate": "node scripts/add-thumbnail-column.js",
     "setup": "npm install && npm run db:setup && npm run db:migrate",

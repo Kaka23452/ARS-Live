@@ -7,10 +7,12 @@ export default function App({ Component, pageProps }: AppProps) {
   return (
     <>
       <Head>
-        <title>QC Live - Professional Streaming Application</title>
-        <meta name="description" content="QC Live - Professional 24/7 streaming application designed by Himanshu-HIVEcorp" />
+        <title>ARS Live - Professional Streaming Application</title>
+        <meta name="description" content="ARS Live - Professional 24/7 streaming application designed by Himanshu-HIVEcorp" />
         <meta name="author" content="Himanshu-HIVEcorp" />
-        <link rel="icon" href="/favicon.ico" />
+        {/* public/favicon.svg exists (favicon.ico does not) — point here,
+            otherwise every page load 404s on the icon. */}
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
       </Head>
       <Component {...pageProps} />
       <Toaster 

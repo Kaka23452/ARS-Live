@@ -21,12 +21,13 @@ interface EditStreamModalProps {
   onClose: () => void;
   onSuccess: () => void;
 }
-
 export default function EditStreamModal({ stream, onClose, onSuccess }: EditStreamModalProps) {
   const [videos, setVideos] = useState<Video[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [platform, setPlatform] = useState<'youtube' | 'custom'>('custom');
   const [streamKey, setStreamKey] = useState('');
+  const [showStreamKey, setShowStreamKey] = useState(false);
+  const [showRtmpUrl, setShowRtmpUrl] = useState(false);
   const [useBackup, setUseBackup] = useState(false);
   const [formData, setFormData] = useState({
     name: stream.name,
@@ -187,19 +188,29 @@ export default function EditStreamModal({ stream, onClose, onSuccess }: EditStre
                 <label htmlFor="streamKey" className="block text-sm font-medium text-foreground mb-1">
                   YouTube Stream Key
                 </label>
-                <input
-                  type="text"
-                  id="streamKey"
-                  value={streamKey}
-                  onChange={(e) => setStreamKey(e.target.value)}
-                  className={`w-full px-3 py-2 border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary ${
-                    streamKey 
-                      ? 'bg-green-50 dark:bg-green-950/20 border-green-300 dark:border-green-800' 
-                      : 'bg-input border-border'
-                  }`}
-                  placeholder="xxxx-xxxx-xxxx-xxxx"
-                  required
-                />
+                <div className="relative">
+                  <input
+                    type={showStreamKey ? 'text' : 'password'}
+                    id="streamKey"
+                    value={streamKey}
+                    onChange={(e) => setStreamKey(e.target.value)}
+                    className={`w-full px-3 py-2 pr-16 border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary ${
+                      streamKey 
+                        ? 'bg-green-50 dark:bg-green-950/20 border-green-300 dark:border-green-800' 
+                        : 'bg-input border-border'
+                    }`}
+                    placeholder="xxxx-xxxx-xxxx-xxxx"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowStreamKey((v) => !v)}
+                    className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs font-medium text-muted-foreground hover:text-foreground px-1"
+                    aria-label={showStreamKey ? 'Hide stream key' : 'Show stream key'}
+                  >
+                    {showStreamKey ? 'Hide' : 'Show'}
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center">
@@ -220,15 +231,25 @@ export default function EditStreamModal({ stream, onClose, onSuccess }: EditStre
               <label htmlFor="rtmpUrl" className="block text-sm font-medium text-foreground mb-1">
                 Custom RTMP URL
               </label>
-              <input
-                type="text"
-                id="rtmpUrl"
-                value={formData.rtmpUrl}
-                onChange={(e) => setFormData({ ...formData, rtmpUrl: e.target.value })}
-                className="w-full px-3 py-2 bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                placeholder="rtmp://your.server/live/stream_key"
-                required
-              />
+              <div className="relative">
+                <input
+                  type={showRtmpUrl ? 'text' : 'password'}
+                  id="rtmpUrl"
+                  value={formData.rtmpUrl}
+                  onChange={(e) => setFormData({ ...formData, rtmpUrl: e.target.value })}
+                  className="w-full px-3 py-2 pr-16 bg-input border border-border rounded-md text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                  placeholder="rtmp://your.server/live/stream_key"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowRtmpUrl((v) => !v)}
+                  className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs font-medium text-muted-foreground hover:text-foreground px-1"
+                  aria-label={showRtmpUrl ? 'Hide RTMP URL' : 'Show RTMP URL'}
+                >
+                  {showRtmpUrl ? 'Hide' : 'Show'}
+                </button>
+              </div>
             </div>
           )}
 

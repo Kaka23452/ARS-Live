@@ -3,7 +3,11 @@ import path from 'path';
 import { randomBytes } from 'crypto';
 
 export const UPLOAD_DIR = process.env.UPLOAD_DIR || './public/uploads';
-export const MAX_FILE_SIZE = parseInt(process.env.MAX_FILE_SIZE || '2147483648'); // 2GB
+// NaN guard (Fix LATER 28h): a bad MAX_FILE_SIZE used to parse to NaN
+// and surprise formidable — same pattern as lib/concurrency.ts.
+const parsedMaxFileSize = parseInt(process.env.MAX_FILE_SIZE || '2147483648', 10);
+export const MAX_FILE_SIZE =
+  Number.isNaN(parsedMaxFileSize) || parsedMaxFileSize < 1 ? 2147483648 : parsedMaxFileSize; // 2GB
 
 export async function ensureUploadDir() {
   try {
@@ -23,6 +27,17 @@ export async function saveFile(buffer: Buffer, filename: string): Promise<string
   await ensureUploadDir();
   const filePath = path.join(UPLOAD_DIR, filename);
   await fs.writeFile(filePath, buffer);
+  return filePath;
+}
+
+// Copy an already-spooled upload temp file to its final location without
+// loading it into RAM. formidable spools the upload to disk, so a whole
+// (up to 2 GB) file must never be read into a Buffer first (OOM risk).
+// copyFile (not rename) works when the temp dir is on another filesystem.
+export async function saveUploadedFile(tempFilePath: string, filename: string): Promise<string> {
+  await ensureUploadDir();
+  const filePath = path.join(UPLOAD_DIR, filename);
+  await fs.copyFile(tempFilePath, filePath);
   return filePath;
 }
 

@@ -6,10 +6,41 @@ import { config } from './config';
 
 let db: Database | null = null;
 
-export async function getDb() {
-  if (db) return db;
+// Single in-flight open: concurrent first calls share one open +
+// migrations instead of each opening the DB and migrating on its own.
+let dbPromise: Promise<Database> | null = null;
 
-  const dbPath = path.resolve(process.env.DATABASE_PATH || './data/streams.db');
+export async function getDb(): Promise<Database> {
+  if (db) return db;
+  if (!dbPromise) {
+    dbPromise = initDb().catch((err) => {
+      // Don't cache the failure — a later call retries the open.
+      db = null;
+      dbPromise = null;
+      throw err;
+    });
+  }
+  return dbPromise;
+}
+
+async function initDb(): Promise<Database> {
+  // Production guard: a relative DATABASE_PATH resolves inside
+  // .next/standalone (standalone output), and `npm run build` wipes
+  // .next/ — a relative path can delete the production DB on rebuild.
+  // There is no other production detection in lib/config.ts or here;
+  // NODE_ENV === 'production' is the check, same as lib/auth.ts.
+  // This covers the './data/streams.db' default too when the variable
+  // is unset, so production MUST set an absolute DATABASE_PATH.
+  const rawDbPath = process.env.DATABASE_PATH || './data/streams.db';
+  if (process.env.NODE_ENV === 'production' && !path.isAbsolute(rawDbPath)) {
+    throw new Error(
+      'DATABASE_PATH must be an absolute path in production (got ' +
+        `'${rawDbPath}'). Set it outside .next/, e.g. ` +
+        'DATABASE_PATH=/var/lib/ars-live/streams.db — see .env.example.'
+    );
+  }
+
+  const dbPath = path.resolve(rawDbPath);
   const dbDir = path.dirname(dbPath);
 
   try {
@@ -22,6 +53,15 @@ export async function getDb() {
     filename: dbPath,
     driver: sqlite3.Database,
   });
+
+  // WAL + busy_timeout so concurrent readers/writers (dashboard polls
+  // every few seconds) don't hit SQLITE_BUSY; foreign_keys=ON so the
+  // REFERENCES in the schema below are actually enforced.
+  await db.exec(`
+    PRAGMA journal_mode=WAL;
+    PRAGMA busy_timeout=5000;
+    PRAGMA foreign_keys=ON;
+  `);
 
   await db.exec(`
     CREATE TABLE IF NOT EXISTS videos (
@@ -94,6 +134,19 @@ export async function getDb() {
     // Column already exists, ignore error
   }
 
+  // Auto-balance: the CONCRETE preset a stream/overlay actually runs at
+  // (the resolution of an 'auto' request — lib/autoBalance.ts). The
+  // `quality` column keeps the user's request; actual_quality is what
+  // FFmpeg runs at, so the dashboard / auto-balance API can show it.
+  // NULL on rows started before this column existed (or never started).
+  for (const table of ['streams', 'overlays']) {
+    try {
+      await db.run(`ALTER TABLE ${table} ADD COLUMN actual_quality TEXT`);
+    } catch (e) {
+      // Column already exists, ignore error
+    }
+  }
+
   // Multi-user: add user_id to the data tables (guarded, same pattern).
   for (const table of ['videos', 'streams', 'overlays', 'activity_logs']) {
     try {
@@ -101,6 +154,21 @@ export async function getDb() {
     } catch (e) {
       // Column already exists, ignore error
     }
+  }
+
+  // Index the user_id columns: every list/get/update/delete filters on
+  // user_id, so without these each request is a full table scan.
+  // IF NOT EXISTS keeps re-runs idempotent; the try/catch covers a DB
+  // where the ALTER above failed and the column is missing.
+  try {
+    await db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_videos_user_id ON videos(user_id);
+      CREATE INDEX IF NOT EXISTS idx_streams_user_id ON streams(user_id);
+      CREATE INDEX IF NOT EXISTS idx_overlays_user_id ON overlays(user_id);
+      CREATE INDEX IF NOT EXISTS idx_activity_logs_user_id ON activity_logs(user_id);
+    `);
+  } catch (e) {
+    console.error('Error creating user_id indexes:', e);
   }
 
   // Admin controls: user status (active/blocked) and last login timestamp.
@@ -119,6 +187,21 @@ export async function getDb() {
     await db.run("UPDATE users SET status = 'active' WHERE status IS NULL");
   } catch (e) {
     // Ignore — column may not exist on a very old DB; the ALTER above covers it.
+  }
+
+  // Session invalidation on password reset (review item 13b):
+  // users.session_version is bumped by 1 on every admin password reset
+  // (pages/api/users/reset-password.ts). requireAuth + checkSsrAuth
+  // compare the version sealed in the session cookie with this column
+  // and 401 when they differ, so a stolen session dies on reset.
+  // INTEGER DEFAULT 0: existing rows get 0 from the ALTER itself, and
+  // a session sealed before this field existed is treated as version 0
+  // — so pre-change sessions stay valid until the first reset bumps
+  // the row to 1. Same guarded ALTER pattern as the columns above.
+  try {
+    await db.run(`ALTER TABLE users ADD COLUMN session_version INTEGER DEFAULT 0`);
+  } catch (e) {
+    // Column already exists, ignore error
   }
 
   // Browser Source Properties (OBS-like): frame size + custom CSS for
@@ -191,5 +274,23 @@ export async function logActivity(action: string, details?: string, userId?: num
   await database.run(
     'INSERT INTO activity_logs (action, details, user_id) VALUES (?, ?, ?)',
     [action, details, userId ?? null]
+  );
+}
+
+// Prune helper (Fix LATER 28g): activity_logs had no retention and grew
+// forever. Drops rows older than maxAgeDays AND keeps only the newest
+// maxRows rows. NOT called anywhere yet — call it from a periodic job
+// (e.g. once a day from an admin/system route or a startup timer), NOT
+// on every logActivity call (that would prune on every request).
+// UNVERIFIED: never run against a real DB.
+export async function pruneActivityLogs(maxRows = 10000, maxAgeDays = 90) {
+  const database = await getDb();
+  await database.run(
+    `DELETE FROM activity_logs WHERE created_at < datetime('now', '-' || ? || ' days')`,
+    [maxAgeDays]
+  );
+  await database.run(
+    `DELETE FROM activity_logs WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT ?)`,
+    [maxRows]
   );
 }

@@ -1,4 +1,4 @@
-# QC Live - Professional 24/7 Streaming Application
+# ARS Live - Professional 24/7 Streaming Application
 
 A powerful, self-hosted streaming application that enables 24/7 live streaming to YouTube, Twitch, and other RTMP platforms.
 
@@ -9,15 +9,15 @@ A powerful, self-hosted streaming application that enables 24/7 live streaming t
 - 🎬 **Video Management** - Upload, organize, and manage your video library
 - 📊 **Real-time Statistics** - Monitor stream health, bitrate, FPS, and quality
 - 🔄 **Multiple Concurrent Streams** - Run multiple streams simultaneously
-- 🎯 **Stream Quality Options** - Choose between 720p (2 Mbps) or 1080p (3.5 Mbps)
+- 🎯 **Stream Quality Options** - Choose between 720p @ 30fps (3–4 Mbps) or 1080p @ 60fps (12 Mbps), or Auto (starts 720p, steps up on live stats)
 - 🛡️ **Secure Authentication** - Protected admin access
 - 📱 **Responsive Design** - Works on desktop and mobile devices
 ## System Requirements
 
-- Node.js 18+ 
+- Node.js 20 (pinned: see `.nvmrc` / `package.json` `engines` — Node 20 ONLY, never 24)
 - FFmpeg (installed and accessible in PATH)
 - 4GB+ RAM recommended
-- Sufficient bandwidth for streaming (3-5 Mbps upload per stream)
+- Sufficient bandwidth for streaming — 720p @ 30fps needs 3–4 Mbps upload per stream, 1080p @ 60fps needs 12 Mbps per stream (and a measured upload of ≥ 24 Mbps for the 1080p step-up — the stream bitrate is capped at half the measured upload)
 
 **Screenshots**
 ![Screenshot 2025-07-31 022633](https://github.com/user-attachments/assets/7f12a8f5-7249-455e-8c6b-75a5ddbca08e)
@@ -34,8 +34,8 @@ A powerful, self-hosted streaming application that enables 24/7 live streaming t
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/your-repo/qc-live.git
-cd qc-live
+git clone https://github.com/Kaka23452/ARS-Live.git
+cd ARS-Live
 ```
 
 ### 2. Install Dependencies
@@ -51,8 +51,8 @@ cp .env.example .env.local
 
 Edit `.env.local` with your settings:
 - Generate a secure `SESSION_SECRET`
-- Set your `ADMIN_USERNAME` 
-- Generate password hash using bcrypt
+- Set your `AUTH_USERNAME`
+- Generate password hash using bcrypt (see `npm run generate-password`)
 
 ### 4. Initialize Database
 ```bash
@@ -69,8 +69,15 @@ npm run dev
 **Production:**
 ```bash
 npm run build
-npm start
+# Copy .next/static + public into .next/standalone (required — otherwise
+# pages render unstyled):
+cp -r .next/static .next/standalone/.next/static
+cp -r public .next/standalone/public
+# Run the STANDALONE server (never `npm start` / `next start` — it breaks login):
+set -a; . ./.env.local; set +a
+node .next/standalone/server.js
 ```
+Full generic setup (any Linux/VPS/Docker host): see `SETUP.md`.
 
 The application will be available at `http://localhost:3000`
 
@@ -78,37 +85,13 @@ The application will be available at `http://localhost:3000`
 
 ### Using Docker Compose
 
-```yaml
-version: '3.8'
+Use the production compose file (it builds the Dockerfile image, which
+has FFmpeg + Xvfb + Chromium). Do NOT use the old `node:18-alpine` +
+`npm install` + `npm start` example that used to be here — it is the
+forbidden path (see `docker-compose.production.yml`).
 
-services:
-  app:
-    image: node:18-alpine
-    container_name: qc-live
-    working_dir: /app
-    volumes:
-      - .:/app
-      - /app/node_modules
-      - ./uploads:/app/uploads
-      - ./data:/app/data
-    ports:
-      - "3000:3000"
-    environment:
-      - NODE_ENV=production
-    command: >
-      sh -c "
-        apk add --no-cache ffmpeg python3 make g++ &&
-        npm install &&
-        npm rebuild sqlite3 &&
-        npm run build &&
-        npm start
-      "
-    restart: unless-stopped
-```
-
-Start the container:
 ```bash
-docker-compose up -d
+docker-compose -f docker-compose.production.yml up -d
 ```
 
 ## Production Deployment
@@ -125,9 +108,9 @@ npm install -g pm2
 npm run build
 ```
 
-3. Start with PM2:
+3. Start with PM2 (standalone server directly — never `npm start`):
 ```bash
-pm2 start npm --name "qc-live" -- start
+pm2 start .next/standalone/server.js --name "ars-live"
 pm2 save
 pm2 startup
 ```
@@ -167,13 +150,13 @@ server {
 ### YouTube
 1. Go to YouTube Studio → Go Live
 2. Copy your Stream Key
-3. Create a new stream in QC Live with YouTube platform
+3. Create a new stream in ARS Live with YouTube platform
 4. Paste your stream key
 
 ### Twitch
 1. Go to Creator Dashboard → Settings → Stream
 2. Copy your Primary Stream Key
-3. Use Custom RTMP in QC Live
+3. Use Custom RTMP in ARS Live
 4. Enter: `rtmp://live.twitch.tv/live/YOUR_STREAM_KEY`
 
 ## Troubleshooting
@@ -210,4 +193,4 @@ GitHub: [https://github.com/himanshu-hivecorp](https://github.com/himanshu-hivec
 
 ---
 
-© 2024 QC Live. All rights reserved.
+© 2024 ARS Live. All rights reserved.

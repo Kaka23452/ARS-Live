@@ -1,9 +1,13 @@
-# QC Live - Deployment Guide
+# ARS Live - Deployment Guide
+
+**Kisi bhi system pe setup karna ho to pehle `SETUP.md` padho** — wo generic
+guide hai (koi bhi Linux/VPS/Docker). Ye file uska reference hai: env names,
+Docker, PM2, Nginx, backup aur troubleshooting.
 
 ## Pre-Deployment Checklist
 
 - [ ] FFmpeg installed on server
-- [ ] Node.js 18+ installed
+- [ ] Node.js 20 installed (pinned: see `.nvmrc` / `package.json` `engines` — Node 20 ONLY)
 - [ ] Sufficient disk space for videos
 - [ ] Adequate upload bandwidth (3-5 Mbps per stream)
 - [ ] SSL certificate configured (for HTTPS)
@@ -13,8 +17,8 @@
 ### 1. Clone and Setup
 
 ```bash
-git clone https://github.com/your-repo/qc-live.git
-cd qc-live
+git clone https://github.com/Kaka23452/ARS-Live.git
+cd ARS-Live
 npm run setup
 ```
 
@@ -32,15 +36,26 @@ npm run generate-password
 Edit `.env.local`:
 ```env
 SESSION_SECRET=<generate-with-openssl-rand-base64-32>
-ADMIN_USERNAME=your-username
-ADMIN_PASSWORD_HASH=<hash-from-generate-password>
+AUTH_USERNAME=your-username
+AUTH_PASSWORD=<bcrypt-hash-from-generate-password>
 ```
+
+(`AUTH_USERNAME` / `AUTH_PASSWORD` are the names the code reads —
+`lib/config.ts`. The old `ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH` names
+do not work and the server will refuse to start.)
 
 ### 3. Build and Start
 
 ```bash
 npm run build
-npm start
+# Copy .next/static + public into .next/standalone (required — otherwise
+# pages render unstyled):
+cp -r .next/static .next/standalone/.next/static
+cp -r public .next/standalone/public
+# Run the STANDALONE server (never `npm start` / `next start` — not
+# supported for this app):
+set -a; . ./.env.local; set +a
+node .next/standalone/server.js
 ```
 
 ## Docker Deployment
@@ -68,12 +83,14 @@ npm install -g pm2
 // ecosystem.config.js
 module.exports = {
   apps: [{
-    name: 'qc-live',
-    script: 'npm',
-    args: 'start',
+    name: 'ars-live',
+    // Standalone server directly (never `npm start` / `next start`):
+    script: '.next/standalone/server.js',
     env: {
       NODE_ENV: 'production',
       PORT: 3000
+      // AUTH_USERNAME / AUTH_PASSWORD / SESSION_SECRET must also be set
+      // here or in the shell env — the server refuses to start without them.
     },
     max_memory_restart: '1G',
     error_file: './logs/err.log',
@@ -107,7 +124,7 @@ server {
     ssl_certificate /path/to/cert.pem;
     ssl_certificate_key /path/to/key.pem;
 
-    client_max_body_size 5G;
+    client_max_body_size 2G;
 
     location / {
         proxy_pass http://localhost:3000;
@@ -140,7 +157,7 @@ curl http://localhost:3000/api/health
 ### 3. Monitor Logs
 ```bash
 # PM2
-pm2 logs qc-live
+pm2 logs ars-live
 
 # Docker
 docker-compose -f docker-compose.production.yml logs -f
@@ -153,10 +170,11 @@ tail -f logs/combined.log
 
 ### Database Backup
 ```bash
-# Backup
-cp data/streams.db data/streams.db.backup
+# Backup a LIVE SQLite DB with .backup — never plain `cp` a running DB,
+# it can copy a corrupt half-written file. Needs the sqlite3 CLI installed.
+sqlite3 data/streams.db ".backup data/streams.db.backup"
 
-# Restore
+# Restore (server stopped first)
 cp data/streams.db.backup data/streams.db
 ```
 
@@ -217,7 +235,7 @@ net.ipv4.tcp_wmem = 4096 65536 134217728
 ### Node.js Optimizations
 ```bash
 # Increase memory limit
-NODE_OPTIONS="--max-old-space-size=4096" npm start
+NODE_OPTIONS="--max-old-space-size=4096" node .next/standalone/server.js
 ```
 
 ## Monitoring
@@ -234,7 +252,3 @@ For issues or questions:
 - Check logs first
 - Review troubleshooting section
 - Create GitHub issue with details
-
----
-
-© 2024 QC Live by Himanshu-HIVEcorp

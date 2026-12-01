@@ -2,11 +2,21 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import fs from 'fs';
 import path from 'path';
 import { config as appConfig } from '@/lib/config';
+import { requireAuth } from '@/lib/authMiddleware';
+import { getSessionUser } from '@/lib/auth';
+import { checkLimit, recordHit } from '@/lib/rateLimit';
 
 export const config = { api: { bodyParser: false } };
 
-const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MB — same cap as overlay-state
+const MAX_BODY_BYTES = 14 * 1024 * 1024; // 14 MB — the body carries a
+// BASE64 image, which is ~4/3 the binary size: a 10 MB image is ~13.3 MB
+// on the wire. The old 10 MB cap rejected any image over ~7.5 MB before
+// the MAX_IMAGE_BYTES check below could ever run, so the documented
+// "10 MB per image" was really ~7.5 MB. 14 MB lets a true 10 MB image
+// through; the binary check below still enforces the 10 MB limit.
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGES_PER_DIR = 100; // per-dir image count quota (disk-fill guard)
+const MAX_DIR_BYTES = 100 * 1024 * 1024; // per-dir total image bytes quota
 
 // Server-side image storage for overlays (V639 dashboard).
 //
@@ -26,15 +36,22 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // file. If the dashboard is used standalone (no /api/overlay-serve/ path)
 // it falls back to IndexedDB instead.
 //
-// Security (same model as overlay-state / overlay-serve): no login check
-// on purpose — the sandboxed overlay document (opaque origin, no session)
-// must be able to use it, and the server's Chromium has no user session.
-// The 32-hex dir is unguessable, and the images are the dashboard's own
-// public display data. Hardening: dir is 32-hex + path containment; key is
-// a strict allowlist (no path separators); only JPEG/PNG/WebP/GIF data URLs
-// are accepted (never SVG/HTML — no script execution); 10 MB cap. Served
-// files go through overlay-serve, which sets CSP `sandbox allow-scripts`
-// (opaque origin) and nosniff.
+// Security: WRITES (upload/delete, POST) require a logged-in user via
+// requireAuth — before this, anyone who knew the 32-hex dir could upload
+// unlimited images or delete the overlay's images. GET (listing) stays
+// open on purpose: the sandboxed overlay document (opaque origin, no
+// session) and the server's Chromium (no session) must be able to list
+// images, and the images are the dashboard's own public display data.
+// Writes keep working from the dashboard because its parent page
+// (top-level, has the session cookie) proxies the sandboxed iframe's
+// requests via postMessage (see pages/overlay/index.tsx); direct POSTs
+// from the sandboxed document / stream Chromium now get 401.
+// Hardening: dir is 32-hex + path containment; key is a strict allowlist
+// (no path separators); only JPEG/PNG/WebP/GIF data URLs are accepted
+// (never SVG/HTML — no script execution); 10 MB per image, 100 images /
+// 100 MB per dir, 60 writes/min per dir + user. Served files go through
+// overlay-serve, which sets CSP `sandbox allow-scripts` (opaque origin)
+// and nosniff.
 function cors(res: NextApiResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
@@ -86,6 +103,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return;
   }
   console.log('[overlay-images] ' + req.method + ' dir=' + String(req.query.dir || '') + ' ua=' + String(req.headers['user-agent'] || '').slice(0, 60));
+  // GET stays open (see header comment): the sandboxed overlay document
+  // and the stream's Chromium list images without a session.
   // V641: GET lists the stored images for a dir, so the dashboard can
   // discover server images without a localStorage registry (localStorage
   // is blocked inside the sandboxed preview iframe, so the registry save
@@ -111,6 +130,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     res.setHeader('Allow', 'POST, GET, OPTIONS');
     return res.status(405).json({ error: 'Method not allowed' });
   }
+  // Writes (upload/delete) require a logged-in user — see header comment.
+  // The dashboard parent page (top-level, has the session cookie) proxies
+  // the sandboxed iframe's upload/delete requests via postMessage, so
+  // dashboard uploads keep working; direct calls from the sandboxed
+  // document or the stream's Chromium (no session) now get 401.
+  return requireAuth(req, res, async (req, res) => {
+    const user = getSessionUser(req);
+    const dirParam = typeof req.query.dir === 'string' ? req.query.dir : '';
+    const writeKey = `overlay-images:${dirParam}:${user?.userId ?? 'anon'}`;
+    const writeLimit = checkLimit(writeKey, 60, 60 * 1000);
+    if (!writeLimit.allowed) {
+      return res.status(429).json({ error: 'Too many image changes. Try again later.' });
+    }
+    recordHit(writeKey, 60 * 1000);
   const { dir } = req.query;
   if (typeof dir !== 'string') {
     console.log('[overlay-images] reject: Invalid dir');
@@ -175,6 +208,27 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(400).json({ error: 'Image too large or empty' });
     }
     try {
+      // Per-dir quota (disk-fill guard): at most MAX_IMAGES_PER_DIR
+      // images / MAX_DIR_BYTES total per overlay dir. Reads (GET) and the
+      // stream renderer are unaffected — only uploads are refused.
+      let existingCount = 0;
+      let existingBytes = 0;
+      if (fs.existsSync(imgDir)) {
+        for (const f of fs.readdirSync(imgDir)) {
+          if (!/\.(jpe?g|png|webp|gif)$/i.test(f)) continue;
+          // A re-upload of the same key replaces its file, it does not
+          // grow the dir — do not count this key's existing file(s).
+          if (f.startsWith(key + '.')) continue;
+          existingCount += 1;
+          try { existingBytes += fs.statSync(path.join(imgDir, f)).size; } catch (e) {}
+        }
+      }
+      if (existingCount >= MAX_IMAGES_PER_DIR) {
+        return res.status(429).json({ error: 'Too many images in this overlay (max 100)' });
+      }
+      if (existingBytes + buf.length > MAX_DIR_BYTES) {
+        return res.status(413).json({ error: 'Overlay image storage full (max 100 MB)' });
+      }
       fs.mkdirSync(imgDir, { recursive: true });
       const file = path.join(imgDir, key + ext);
       // A re-upload in a different format leaves a stale file behind;
@@ -196,4 +250,5 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   console.log('[overlay-images] reject: Invalid action');
     return res.status(400).json({ error: 'Invalid action' });
+  });
 }

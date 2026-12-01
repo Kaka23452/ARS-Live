@@ -2,32 +2,32 @@ version: '3.8'
 
 services:
   app:
-    image: node:18-alpine
-    container_name: qc-live-production
-    working_dir: /app
-    volumes:
-      - .:/app
-      - /app/node_modules
-      - ./uploads:/app/uploads
-      - ./data:/app/data
+    # Build the multi-stage Dockerfile (standalone server, `node server.js`).
+    # Do NOT run `npm install` / `npm run build` / `npm start` here: the
+    # image is already built, and `next start` is not supported for this app.
+    build: .
+    container_name: ars-live-production
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
-      - SESSION_SECRET=YOUR_SESSION_SECRET_HERE
-      - ADMIN_USERNAME=${ADMIN_USERNAME}
-      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH}
-    command: >
-      sh -c "
-        apk add --no-cache ffmpeg python3 make g++ &&
-        npm install --production &&
-        npm rebuild sqlite3 &&
-        npm run build &&
-        npm start
-      "
+      # Names the code actually reads (lib/config.ts): AUTH_USERNAME /
+      # AUTH_PASSWORD (bcrypt hash) / SESSION_SECRET. The :? forms make
+      # compose refuse to start instead of booting with a placeholder.
+      - AUTH_USERNAME=${AUTH_USERNAME:-admin}
+      - AUTH_PASSWORD=${AUTH_PASSWORD:?AUTH_PASSWORD must be set to a bcrypt hash - see .env.example}
+      - SESSION_SECRET=${SESSION_SECRET:?SESSION_SECRET must be set to a 32+ character random string - see .env.example}
+      # Absolute in-container paths matching the volumes below, so the DB
+      # and uploads never resolve to relative defaults inside .next/.
+      - UPLOAD_DIR=/app/public/uploads
+      - DATABASE_PATH=/app/data/streams.db
+      - OVERLAY_DIR=/app/data/overlay-files
+    volumes:
+      - ./data:/app/data
+      - ./public/uploads:/app/public/uploads
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000"]
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
